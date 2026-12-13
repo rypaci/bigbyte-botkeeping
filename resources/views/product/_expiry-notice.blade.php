@@ -40,19 +40,18 @@
             @else
             <p><strong><i class="fa fa-exclamation-triangle"></i> Out of stock:</strong>
                 {{ count($out_of_stock_notices) }} product(s) are out of stock or at/below their stock threshold.</p>
+            @endif
             <div style="max-height: 220px; overflow-y: auto; margin: 10px 0 0;">
                 <table class="table table-condensed" style="background: #fff; color: #333; margin: 0; width: 100%;">
                     <tr>
                         <th>Product</th>
-                        <th style="text-align: right;">Remaining Qty</th>
-                        <th style="text-align: right;">Threshold</th>
+                        <th style="text-align: right;">Stocks Qty</th>
                         <th>Status</th>
                     </tr>
-                    @foreach ($out_of_stock_notices as $notice)
+                    @forelse ($out_of_stock_notices as $notice)
                     <tr>
                         <td>{{ $notice['product_name'] }}</td>
                         <td align="right">{{ $notice['qty'] }}</td>
-                        <td align="right">{{ $notice['stock_threshold'] }}</td>
                         <td>
                             @if ($notice['qty'] <= 0)
                                 <span class="label label-danger">Out of stock</span>
@@ -61,10 +60,13 @@
                             @endif
                         </td>
                     </tr>
-                    @endforeach
+                    @empty
+                    <tr>
+                        <td colspan="3" align="center" style="color: #777;">No out of stock products.</td>
+                    </tr>
+                    @endforelse
                 </table>
             </div>
-            @endif
         </div>
     </div>
 </div>
