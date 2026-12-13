@@ -14,7 +14,7 @@ class Product extends Model
          * Active signature products whose remaining stock is zero or at/below their stock threshold,
          * lowest remaining quantity first.
          */
-        public static function outOfStockNotices()
+        public static function signatureProductStocks()
         {
             $products = \DB::table('products as prod')
                 ->where('prod.inventory_status', 'Active')
@@ -29,23 +29,17 @@ class Product extends Model
                 ->orderBy('prod.name', 'ASC')
                 ->get();
 
-            $notices = [];
+            $stocks = [];
             foreach ($products as $product) {
                 $remaining = (int) $product->total_stock - (int) $product->total_soldstock;
-                if ($remaining <= 0 || $remaining <= (int) $product->stock_threshold) {
-                    $notices[] = [
-                        'product_id' => $product->id,
-                        'product_name' => $product->name,
-                        'qty' => $remaining,
-                        'stock_threshold' => (int) $product->stock_threshold,
-                    ];
-                }
+                $stocks[] = [
+                    'product_id' => $product->id,
+                    'product_name' => $product->name,
+                    'qty' => $remaining,
+                    'status' => $remaining <= 0 ? 'Out of stock' : 'In stock',
+                ];
             }
 
-            usort($notices, function ($a, $b) {
-                return $a['qty'] - $b['qty'];
-            });
-
-            return $notices;
+            return $stocks;
         }
 }

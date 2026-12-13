@@ -1,5 +1,5 @@
-{{-- */ $expiry_notices = \App\ProductBatch::expiringNotices(); $out_of_stock_notices = \App\Product::outOfStockNotices(); /* --}}
-@if (count($expiry_notices) > 0 || count($out_of_stock_notices) > 0)
+{{-- */ $expiry_notices = \App\ProductBatch::expiringNotices(); $signature_stocks = \App\Product::signatureProductStocks(); /* --}}
+@if (count($expiry_notices) > 0 || count($signature_stocks) > 0)
 <div class="alert alert-warning alert-product expiry-notice">
     <div class="row">
         <div class="col-md-7">
@@ -35,12 +35,7 @@
             @endif
         </div>
         <div class="col-md-5">
-            @if (count($out_of_stock_notices) == 0)
-            <p><strong><i class="fa fa-check-circle"></i> Out of stock:</strong> No Out of Stock</p>
-            @else
-            <p><strong><i class="fa fa-exclamation-triangle"></i> Out of stock:</strong>
-                {{ count($out_of_stock_notices) }} product(s) are out of stock or at/below their stock threshold.</p>
-            @endif
+            <p><strong><i class="fa fa-star"></i> Signature products</strong></p>
             <div style="max-height: 220px; overflow-y: auto; margin: 10px 0 0;">
                 <table class="table table-condensed" style="background: #fff; color: #333; margin: 0; width: 100%;">
                     <tr>
@@ -48,21 +43,21 @@
                         <th style="text-align: right;">Stocks Qty</th>
                         <th>Status</th>
                     </tr>
-                    @forelse ($out_of_stock_notices as $notice)
+                    @forelse ($signature_stocks as $stock)
                     <tr>
-                        <td>{{ $notice['product_name'] }}</td>
-                        <td align="right">{{ $notice['qty'] }}</td>
+                        <td>{{ $stock['product_name'] }}</td>
+                        <td align="right">{{ $stock['qty'] }}</td>
                         <td>
-                            @if ($notice['qty'] <= 0)
+                            @if ($stock['status'] == 'Out of stock')
                                 <span class="label label-danger">Out of stock</span>
                             @else
-                                <span class="label label-warning">Low stock</span>
+                                <span class="label label-success">In stock</span>
                             @endif
                         </td>
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="3" align="center" style="color: #777;">No out of stock products.</td>
+                        <td colspan="3" align="center" style="color: #777;">No signature products.</td>
                     </tr>
                     @endforelse
                 </table>
