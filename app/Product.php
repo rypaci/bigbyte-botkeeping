@@ -8,16 +8,17 @@ class Product extends Model
 {
     protected $table = 'products';
     
-    public $fillable = ['name', 'description', 'price', 'inventory_status', 'vendor_id', 'sr_priority', 'cost_price', 'stock_threshold', 'barcode'];
+    public $fillable = ['name', 'description', 'price', 'inventory_status', 'vendor_id', 'sr_priority', 'cost_price', 'stock_threshold', 'barcode', 'signature_product'];
 
         /**
-         * Active products whose remaining stock is zero or at/below their stock threshold,
+         * Active signature products whose remaining stock is zero or at/below their stock threshold,
          * lowest remaining quantity first.
          */
         public static function outOfStockNotices()
         {
             $products = \DB::table('products as prod')
                 ->where('prod.inventory_status', 'Active')
+                ->where('prod.signature_product', 'Yes')
                 ->select(
                     'prod.id',
                     'prod.name',

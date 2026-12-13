@@ -100,6 +100,16 @@
         <div class="col-xs-12 col-sm-12 col-md-12 product-input">
             <div class="form-group">
                 <div class="col-sm-2">
+                    <strong>Signature Products:</strong>
+                </div>
+                <div class="col-sm-6">
+                    {!! Form::select('signature_product', ['Yes'=>'Yes', 'No'=>'No'], $product->signature_product ?: 'No', ['class' => 'form-control']) !!}
+                </div>
+            </div>
+        </div>
+        <div class="col-xs-12 col-sm-12 col-md-12 product-input">
+            <div class="form-group">
+                <div class="col-sm-2">
                     <strong>Barcode:</strong>
                 </div>
                 <div class="col-sm-6">

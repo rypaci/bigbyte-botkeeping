@@ -73,6 +73,7 @@ class ProductController extends Controller
             'cost_price' => 'required',
             'vendor_id' => 'required',
             'inventory_status' => 'required',
+            'signature_product' => 'required|in:Yes,No',
             'barcode' => 'required',
             'filename' => 'required',
             'filename.*' => 'image|mimes:jpeg,png,jpg,gif,svg'
@@ -180,6 +181,7 @@ class ProductController extends Controller
             'cost_price' => 'required',
             'vendor_id' => 'required',
             'inventory_status' => 'required',
+            'signature_product' => 'required|in:Yes,No',
             'barcode' => 'required',
         ]);
         Product::find($id)->update($request->all());
