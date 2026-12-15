@@ -55,6 +55,7 @@ jobs:
           args: "-o ConnectTimeout=5"
 
       - name: Install dependencies, patch for PHP 8, clear caches
+        id: ssh
         uses: appleboy/ssh-action@v1.2.2
         with:
           host: ${{ secrets.FTP_SERVER }}
@@ -62,6 +63,7 @@ jobs:
           password: ${{ secrets.FTP_PASSWORD }}
           port: 22
           command_timeout: 15m
+          capture_stdout: true
           script: |
             # `set -e` is what makes a failing command fail the run. This action
             # has no script_stop input, and without this line the script runs on
@@ -149,6 +151,21 @@ jobs:
             trap - ERR
             rm -rf vendor.bak
 
+            # Report migrations shipped but not yet applied. Deploys never
+            # migrate (live accounting data), but code that needs a missing
+            # table only fails on the page that queries it - GET / stays 200.
+            # That is how /point-of-sale went down on 2026-12-15. Report only
+            # here; the "Fail if migrations are pending" step turns it red.
+            # Read-only: migrate:status changes nothing.
+            if STATUS=$("$PHP_BIN" artisan migrate:status 2>&1); then
+              printf '%s\n' "$STATUS" | grep -E '^\| N ' \
+                | awk -F'|' '{gsub(/ /, "", $3); print "__PENDING_MIGRATION__ " $3}' || true
+              echo "__MIGRATION_STATUS_OK__"
+            else
+              echo "could not read migration status:"
+              printf '%s\n' "$STATUS" | tail -5
+            fi
+
       - name: Verify the site responds
         run: |
           for i in 1 2 3; do
@@ -161,4 +178,24 @@ jobs:
             sleep 10
           done
           echo "::error::Site did not return a successful status after deploy (last: HTTP $CODE)"
+          exit 1
+
+      - name: Fail if migrations are pending
+        # Runs last, so the code is already live: the Migrate workflow can only
+        # apply migration files that are on the server. A red deploy here means
+        # "the deploy worked, now run Migrate" - not "roll back".
+        env:
+          OUT: ${{ steps.ssh.outputs.stdout }}
+        run: |
+          if ! printf '%s' "$OUT" | grep -q "__MIGRATION_STATUS_OK__"; then
+            echo "::warning::Could not read migration status from the server - check Actions > Migrate (pretend) by hand."
+            exit 0
+          fi
+          PENDING=$(printf '%s\n' "$OUT" | sed -n 's/^__PENDING_MIGRATION__ //p')
+          if [ -z "$PENDING" ]; then
+            echo "No pending migrations."
+            exit 0
+          fi
+          echo "::error::Deployed, but these migrations have not been applied. Pages that use them will error until you run Actions > Migrate (pretend first, then unticked)."
+          printf '%s\n' "$PENDING" | while read -r m; do echo "::error::pending migration: $m"; done
           exit 1
