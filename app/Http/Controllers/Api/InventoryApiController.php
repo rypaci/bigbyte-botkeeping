@@ -546,9 +546,12 @@ class InventoryApiController extends Controller
             return ['status' => 401, 'message' => 'Your Firebase sign-in token is invalid or expired.'];
         }
         if ($account['status'] !== 200) {
+            $detail = isset($account['transport_error'])
+                ? ': ' . $account['transport_error']
+                : '';
             return [
                 'status' => 503,
-                'message' => 'Firebase token verification failed (HTTP ' . $account['status'] . '). Check the API key and server connection.',
+                'message' => 'Firebase token verification failed (HTTP ' . $account['status'] . '). Check the API key and server connection' . $detail,
             ];
         }
         $accountUser = isset($account['data']['users'][0]) ? $account['data']['users'][0] : [];
@@ -618,6 +621,43 @@ class InventoryApiController extends Controller
             $headers[] = 'Authorization: Bearer ' . $bearerToken;
         }
         $options['header'] = implode("\r\n", $headers);
+
+        if (function_exists('curl_init')) {
+            $curl = curl_init();
+            $curlOptions = [
+                CURLOPT_URL => $url,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CUSTOMREQUEST => $method,
+                CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_TIMEOUT => 8,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+            ];
+            if ($body !== null) {
+                $curlOptions[CURLOPT_POSTFIELDS] = json_encode($body);
+            }
+            curl_setopt_array($curl, $curlOptions);
+            $response = curl_exec($curl);
+            $status = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+            $curlError = curl_error($curl);
+            curl_close($curl);
+
+            if ($response === false) {
+                return [
+                    'status' => 0,
+                    'data' => null,
+                    'transport_error' => $curlError !== ''
+                        ? $curlError
+                        : 'HTTPS request failed before receiving a response.',
+                ];
+            }
+
+            return [
+                'status' => $status,
+                'data' => json_decode($response, true),
+            ];
+        }
 
         $context = stream_context_create(['http' => $options]);
         $transportError = null;
