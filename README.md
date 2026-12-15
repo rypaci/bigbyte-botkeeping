@@ -343,8 +343,9 @@ approved, or in-transit orders do not change inventory; the API records each del
 order once when its customer confirms receipt.
 
 The Botkeeping API verifies Firebase ID tokens with Firebase Auth before it reads the
-user profile or order in Firestore. Configure `FIREBASE_PROJECT_ID` and the project's
-Firebase Web API key as `FIREBASE_WEB_API_KEY` in the Botkeeping server environment.
+user profile or order in Firestore. `FIREBASE_PROJECT_ID` defaults to this app's
+Firebase project. The backend uses the app's public Firebase Web API key by default;
+set `FIREBASE_WEB_API_KEY` in the server environment only if that key is changed.
 
 ### Why the workflow checks that it actually ran
 

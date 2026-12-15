@@ -37,7 +37,8 @@ return [
 
     'firebase' => [
         'project_id' => env('FIREBASE_PROJECT_ID', 'bigbyte-smart-water-monitoring'),
-        'api_key' => env('FIREBASE_WEB_API_KEY'),
+        'api_key' => env('FIREBASE_WEB_API_KEY')
+            ?: 'AIzaSyBDAL-hl5TlK97XX0Kek5Dye8Tw_IIq12g',
     ],
 
     'inventory_api' => [
