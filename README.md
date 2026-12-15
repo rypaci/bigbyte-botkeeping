@@ -327,6 +327,12 @@ Run [`.github/workflows/migrate.yml`](.github/workflows/migrate.yml) from
 **Actions → Migrate → Run workflow**, *after* the deploy that ships the migration files —
 this workflow does not deploy.
 
+A deploy that ships a migration it has not applied **finishes red** on its last step,
+*Fail if migrations are pending*, and lists the pending files. The code is already live at
+that point, so don't roll back: run Migrate. The check exists because code that queries a
+missing table only fails on the pages that use it, while `GET /` stays 200. That is how
+`/point-of-sale` went down on 2026-12-15.
+
 1. Run it once with **`pretend` ticked** (the default). It backs up the database, prints
    the SQL each pending migration would execute, and applies nothing.
 2. Read that SQL. If it is right, run it again with **`pretend` unticked**.
