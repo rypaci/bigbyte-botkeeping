@@ -9,6 +9,9 @@
 # Front-end build (legacy Laravel Elixir / Gulp)
 /node_modules
 
+# Local toolchain downloaded for this workspace
+/.tools
+
 # Laravel runtime artifacts
 /bootstrap/cache/*.php
 /storage/framework/cache/*

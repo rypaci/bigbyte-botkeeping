@@ -154,7 +154,7 @@ class POSController extends Controller
         // End Sales Transaction Summary
 
         // Top 5 Selling Products
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
         $total_amount  = "(SELECT SUM(amount) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) as total_amount";
 
         $query = DB::table('p_o_s_soldstocks as poss')
@@ -206,7 +206,7 @@ class POSController extends Controller
         // End of Top 5 Customers
         
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT SUM(qty) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) as total_soldstock";
+        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
@@ -544,7 +544,7 @@ class POSController extends Controller
         $search_products = $request->search_products;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
         
         $invData  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
@@ -601,7 +601,7 @@ class POSController extends Controller
         $total_profit = 0;
         $overall_total_profit = 0;
 
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id AND pos_ss.date BETWEEN '$startDate' AND '$endDate') as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id AND pos_ss.date BETWEEN '$startDate' AND '$endDate') + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id AND DATE(od.created_at) BETWEEN '$startDate' AND '$endDate') as sold_qty";
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
 
         $invData  = Product::from('products as prod')
@@ -646,7 +646,7 @@ class POSController extends Controller
         $search_products = $request->search_products;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
         
         $invData  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
@@ -797,7 +797,7 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
     
         if(!empty($request->prod_id)) {
 
@@ -996,7 +996,7 @@ class POSController extends Controller
         // End of Top 5 Customers
 
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT SUM(qty) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) as total_soldstock";
+        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
@@ -1085,7 +1085,7 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT SUM(qty) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as sold_qty";
     
         if(!empty($request->prod_id)) {
 

@@ -335,6 +335,13 @@ Every run snapshots the database to `storage/db-backups/pre-migrate-<timestamp>.
 and refuses to continue unless the dump completed. The last 10 are kept. `storage/` is
 pruned from deploys, so they survive.
 
+The Smart Water Monitoring customer order flow records delivered-order stock use in
+`inventory_order_deductions`. Deploy its API changes first, inspect the pending
+`2026_12_15_000000_create_inventory_order_deductions_table` migration with the workflow's
+default **pretend** run, then apply it through the separate migration workflow. Pending,
+approved, or in-transit orders do not change inventory; the API records each delivered
+order once when its customer confirms receipt.
+
 ### Why the workflow checks that it actually ran
 
 `appleboy/ssh-action` reports **success** when a host refuses a shell: the remote prints

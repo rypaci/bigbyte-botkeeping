@@ -21,6 +21,61 @@ View::composer('*', function($view) {
     // dd( \Request::segments() );
 });
 
+// Inventory API for the Smart Water Monitoring admin app.
+Route::options('api/v1/inventory', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
+});
+Route::get('api/v1/inventory', 'Api\\InventoryApiController@index')
+    ->middleware('throttle:60,1');
+Route::options('api/v1/inventory/{id}', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
+})->where('id', '[0-9]+');
+Route::put('api/v1/inventory/{id}', 'Api\\InventoryApiController@update')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
+Route::post('api/v1/inventory/{id}/stock', 'Api\\InventoryApiController@addStock')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
+Route::options('api/v1/inventory/{id}/stock', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
+})->where('id', '[0-9]+');
+Route::options('api/v1/orders/{orderId}/delivered', function ($orderId) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+});
+Route::post('api/v1/orders/{orderId}/delivered', 'Api\\InventoryApiController@deductDeliveredOrder')
+    ->middleware('throttle:30,1');
+Route::options('api/v1/orders/{orderId}/photo', function ($orderId) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}');
+Route::post('api/v1/orders/{orderId}/photo', 'Api\\InventoryApiController@uploadOrderPhoto')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
+    ->middleware('throttle:30,1');
+Route::options('api/v1/orders/{orderId}/photo/{fileName}', function ($orderId, $fileName) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}')->where('fileName', '(item|payment)_[a-f0-9]{24}\\.(jpeg|jpg|png|webp)');
+Route::get('api/v1/orders/{orderId}/photo/{fileName}', 'Api\\InventoryApiController@showOrderPhoto')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
+    ->where('fileName', '(item|payment)_[a-f0-9]{24}\\.(jpeg|jpg|png|webp)')
+    ->middleware('throttle:60,1');
+
 Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::post('adjusting/add-form-validate', 'AdjustmentController@customtFormValidation');
     Route::patch('adjusting/edit-form-validate', 'AdjustmentController@customtFormValidation');
