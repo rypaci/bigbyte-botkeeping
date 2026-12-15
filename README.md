@@ -342,6 +342,10 @@ default **pretend** run, then apply it through the separate migration workflow. 
 approved, or in-transit orders do not change inventory; the API records each delivered
 order once when its customer confirms receipt.
 
+The Botkeeping API verifies Firebase ID tokens with Firebase Auth before it reads the
+user profile or order in Firestore. Configure `FIREBASE_PROJECT_ID` and the project's
+Firebase Web API key as `FIREBASE_WEB_API_KEY` in the Botkeeping server environment.
+
 ### Why the workflow checks that it actually ran
 
 `appleboy/ssh-action` reports **success** when a host refuses a shell: the remote prints

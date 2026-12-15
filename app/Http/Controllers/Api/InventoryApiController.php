@@ -237,20 +237,15 @@ class InventoryApiController extends Controller
         $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
             ? $matches[1]
             : '';
-        $parts = explode('.', $token);
-        $payload = isset($parts[1]) ? strtr($parts[1], '-_', '+/') : '';
-        $payload .= str_repeat('=', (4 - strlen($payload) % 4) % 4);
-        $claims = $payload !== '' ? json_decode(base64_decode($payload), true) : null;
-        $uid = is_array($claims) ? (isset($claims['user_id']) ? $claims['user_id'] : (isset($claims['sub']) ? $claims['sub'] : '')) : '';
-        if ($uid === '' || empty($claims['exp']) || (int) $claims['exp'] <= time()) {
-            return $this->json(['message' => 'Sign in again to confirm delivery.'], 401);
-        }
-
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
         }
+        if (empty($auth['uid'])) {
+            return $this->json(['message' => 'Sign in again to confirm delivery.'], 401);
+        }
+        $uid = $auth['uid'];
 
         $projectId = config('services.firebase.project_id');
         $orderResult = $this->firebaseRequest(
@@ -330,17 +325,15 @@ class InventoryApiController extends Controller
         $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
             ? $matches[1]
             : '';
-        $claims = $this->firebaseTokenClaims($token);
-        $uid = isset($claims['uid']) ? $claims['uid'] : '';
-        if ($uid === '' || empty($claims['exp']) || (int) $claims['exp'] <= time()) {
-            return $this->json(['message' => 'Sign in again before uploading an order photo.'], 401);
-        }
-
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
         }
+        if (empty($auth['uid'])) {
+            return $this->json(['message' => 'Sign in again before uploading an order photo.'], 401);
+        }
+        $uid = $auth['uid'];
 
         $orderResult = $this->firebaseRequest(
             'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
@@ -409,17 +402,15 @@ class InventoryApiController extends Controller
         $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
             ? $matches[1]
             : '';
-        $claims = $this->firebaseTokenClaims($token);
-        $uid = isset($claims['uid']) ? $claims['uid'] : '';
-        if ($uid === '' || empty($claims['exp']) || (int) $claims['exp'] <= time()) {
-            return $this->json(['message' => 'Sign in again to view this order photo.'], 401);
-        }
-
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
         }
+        if (empty($auth['uid'])) {
+            return $this->json(['message' => 'Sign in again to view this order photo.'], 401);
+        }
+        $uid = $auth['uid'];
 
         $orderResult = $this->firebaseRequest(
             'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
@@ -516,43 +507,61 @@ class InventoryApiController extends Controller
             : trim((string) $vendor->company_name);
     }
 
-    /**
-     * Read the caller's role using their Firebase ID token. Firestore validates
-     * the token and applies its security rules. The decoded UID is used only to
-     * build the document path; it is never trusted as proof of identity.
-     */
+    /** Verify the caller's Firebase token and then read their role from Firestore. */
     private function firebaseAdmin(Request $request, array $allowedRoles = ['admin'])
     {
         $localAddresses = ['127.0.0.1', '::1'];
-        if (config('services.inventory_api.allow_local_dev') &&
-            in_array($request->ip(), $localAddresses, true)) {
-            return ['status' => 200];
-        }
-
-        $projectId = config('services.firebase.project_id');
-
-        if (empty($projectId)) {
-            return [
-                'status' => 503,
-                'message' => 'Set FIREBASE_PROJECT_ID in Botkeeping .env.',
-            ];
-        }
+        $localDevelopmentRequest = config('services.inventory_api.allow_local_dev') &&
+            in_array($request->ip(), $localAddresses, true);
         if (!preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
+            if ($localDevelopmentRequest) {
+                return ['status' => 200];
+            }
             return ['status' => 401, 'message' => 'Sign in to the Smart Water app first.'];
         }
 
+        $projectId = config('services.firebase.project_id');
+        $apiKey = config('services.firebase.api_key');
+
+        if (empty($projectId) || empty($apiKey)) {
+            return [
+                'status' => 503,
+                'message' => 'Set FIREBASE_PROJECT_ID and FIREBASE_WEB_API_KEY in Botkeeping .env.',
+            ];
+        }
+
         $token = $matches[1];
-        $claims = $this->firebaseTokenClaims($token);
-        if (empty($claims['uid']) || empty($claims['aud']) ||
-            $claims['aud'] !== $projectId || empty($claims['iss']) ||
-            $claims['iss'] !== 'https://securetoken.google.com/' . $projectId ||
-            empty($claims['exp']) || (int) $claims['exp'] <= time()) {
+        $account = $this->firebaseRequest(
+            'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' . rawurlencode($apiKey),
+            'POST',
+            ['idToken' => $token]
+        );
+        $authError = isset($account['data']['error']['message'])
+            ? $account['data']['error']['message']
+            : '';
+        if ($account['status'] === 401 ||
+            ($account['status'] === 400 &&
+                (strpos($authError, 'INVALID_ID_TOKEN') !== false ||
+                    strpos($authError, 'USER_NOT_FOUND') !== false))) {
             return ['status' => 401, 'message' => 'Your Firebase sign-in token is invalid or expired.'];
+        }
+        if ($account['status'] !== 200) {
+            return [
+                'status' => 503,
+                'message' => 'Firebase token verification failed (HTTP ' . $account['status'] . '). Check the API key and server connection.',
+            ];
+        }
+        $accountUser = isset($account['data']['users'][0]) ? $account['data']['users'][0] : [];
+        $uid = isset($accountUser['localId'])
+            ? $accountUser['localId']
+            : '';
+        if ($uid === '' || !empty($accountUser['disabled'])) {
+            return ['status' => 401, 'message' => 'Firebase did not return a valid account for this sign-in token.'];
         }
 
         $profile = $this->firebaseRequest(
             'https://firestore.googleapis.com/v1/projects/' . rawurlencode($projectId) .
-                '/databases/(default)/documents/users/' . rawurlencode($claims['uid']),
+                '/databases/(default)/documents/users/' . rawurlencode($uid),
             'GET',
             null,
             $token
@@ -586,30 +595,8 @@ class InventoryApiController extends Controller
             : '';
 
         return in_array($role, $allowedRoles, true)
-            ? ['status' => 200]
+            ? ['status' => 200, 'uid' => $uid]
             : ['status' => 403, 'message' => 'This Firebase account cannot access inventory.'];
-    }
-
-    /** Decode untrusted claims; Firestore validates the token before returning the profile. */
-    private function firebaseTokenClaims($token)
-    {
-        $parts = explode('.', $token);
-        if (count($parts) !== 3) {
-            return [];
-        }
-
-        $payload = strtr($parts[1], '-_', '+/');
-        $payload .= str_repeat('=', (4 - strlen($payload) % 4) % 4);
-        $decoded = base64_decode($payload, true);
-        $claims = $decoded === false ? null : json_decode($decoded, true);
-
-        if (!is_array($claims)) {
-            return [];
-        }
-
-        $claims['uid'] = isset($claims['user_id']) ? $claims['user_id'] :
-            (isset($claims['sub']) ? $claims['sub'] : null);
-        return $claims;
     }
 
     /** Make a small HTTPS JSON request without adding a database credential to the app. */
