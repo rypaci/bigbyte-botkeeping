@@ -35,4 +35,13 @@ return [
         'secret' => env('STRIPE_SECRET'),
     ],
 
+    'firebase' => [
+        'project_id' => env('FIREBASE_PROJECT_ID', 'bigbyte-smart-water-monitoring'),
+        'api_key' => env('FIREBASE_WEB_API_KEY'),
+    ],
+
+    'inventory_api' => [
+        'allow_local_dev' => env('BOTKEEPING_INVENTORY_ALLOW_LOCAL_DEV', false),
+    ],
+
 ];
