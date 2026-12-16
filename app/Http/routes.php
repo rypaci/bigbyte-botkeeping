@@ -54,14 +54,25 @@ Route::options('api/v1/orders/{orderId}/delivered', function ($orderId) {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
 });
-Route::options('api/v1/orders', function () {
+Route::options('api/v1/orders/{orderId}/status', function ($orderId) {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}');
+Route::options('api/v1/orders', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 });
+Route::get('api/v1/orders', 'Api\\InventoryApiController@listOrders')
+    ->middleware('throttle:60,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
     ->middleware('throttle:30,1');
+Route::post('api/v1/orders/{orderId}/status', 'Api\\InventoryApiController@syncOrderStatus')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
+    ->middleware('throttle:60,1');
 Route::post('api/v1/orders/{orderId}/delivered', 'Api\\InventoryApiController@deductDeliveredOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}/photo', function ($orderId) {

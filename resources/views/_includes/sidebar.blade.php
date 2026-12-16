@@ -159,7 +159,7 @@
                 <a href="#" class="sub-dropdown"><i class="fa fa-angle-left pull-right"></i></a>
                 <ul class="treeview-menu">
                     <li class="{{ add_active_class($route_uri, 'bigbyte-app/order-history') }}">
-                        <a href="{{ url('bigbyte-app/order-history') }}"><span>Order History</span></a>
+                        <a href="{{ url('bigbyte-app/order-history') }}"><span>Orders</span></a>
                     </li>
                 </ul>
             </li>
