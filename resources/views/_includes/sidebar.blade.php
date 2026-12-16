@@ -154,6 +154,15 @@
                     </li>
                 </ul>
             </li>
+            <li class="treeview {{ add_active_class(Request::segment(1), 'bigbyte-app') }}">
+                <a href="#"><span>Bigbyte App</span></a>
+                <a href="#" class="sub-dropdown"><i class="fa fa-angle-left pull-right"></i></a>
+                <ul class="treeview-menu">
+                    <li class="{{ add_active_class($route_uri, 'bigbyte-app/order-history') }}">
+                        <a href="{{ url('bigbyte-app/order-history') }}"><span>Order History</span></a>
+                    </li>
+                </ul>
+            </li>
         </ul><!-- /.sidebar-menu -->
     </section>
     <!-- /.sidebar -->

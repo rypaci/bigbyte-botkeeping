@@ -54,6 +54,14 @@ Route::options('api/v1/orders/{orderId}/delivered', function ($orderId) {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
 });
+Route::options('api/v1/orders', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+});
+Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
+    ->middleware('throttle:30,1');
 Route::post('api/v1/orders/{orderId}/delivered', 'Api\\InventoryApiController@deductDeliveredOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}/photo', function ($orderId) {
@@ -70,10 +78,10 @@ Route::options('api/v1/orders/{orderId}/photo/{fileName}', function ($orderId, $
         ->header('Access-Control-Allow-Origin', '*')
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, OPTIONS');
-})->where('orderId', '[A-Za-z0-9_-]{1,64}')->where('fileName', '(item|payment)_[a-f0-9]{24}\\.(jpeg|jpg|png|webp)');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}')->where('fileName', '(item|payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}');
 Route::get('api/v1/orders/{orderId}/photo/{fileName}', 'Api\\InventoryApiController@showOrderPhoto')
     ->where('orderId', '[A-Za-z0-9_-]{1,64}')
-    ->where('fileName', '(item|payment)_[a-f0-9]{24}\\.(jpeg|jpg|png|webp)')
+    ->where('fileName', '(item|payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}')
     ->middleware('throttle:60,1');
 
 Route::group(['middlewareGroups'=>['web', 'auth']], function() {
@@ -212,6 +220,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     // Route::get('report/download', 'ReportController@download');
     Route::get('report', 'ReportController@index2');
     Route::get('report-old', 'ReportController@index');
+    Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
 
     Route::resource('service-list', 'ServiceCRUDController');
 

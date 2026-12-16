@@ -43,3 +43,6 @@ error_log
 _ide_helper.php
 
 /public/uploads/templates
+
+# The Flutter app is maintained in its own Git repository.
+/bigbyte-smart-water-monitoring/
