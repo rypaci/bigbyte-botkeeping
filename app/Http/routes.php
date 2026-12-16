@@ -220,6 +220,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     // Route::get('report/download', 'ReportController@download');
     Route::get('report', 'ReportController@index2');
     Route::get('report-old', 'ReportController@index');
+    Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
 
     Route::resource('service-list', 'ServiceCRUDController');
 
