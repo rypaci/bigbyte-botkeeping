@@ -375,152 +375,248 @@ class InventoryApiController extends Controller
             'order_number' => (int) $savedOrder['order_number'],
             'order_date' => $savedOrder['order_date'],
             'ordered_at' => $orderedAtIso,
+            'order_id' => $request->input('firestore_order_id'),
         ], 201);
+    }
+
+    /** Return the signed-in account's orders directly from Botkeeping SQL. */
+    public function listOrders(Request $request)
+    {
+        if (!Schema::hasTable('botkeeping_orders') || !Schema::hasTable('botkeeping_order_items')) {
+            return $this->json(['message' => 'The Botkeeping app order migration has not been applied yet.'], 409);
+        }
+
+        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator', 'branch_manager']);
+        if ($auth['status'] !== 200 || empty($auth['uid'])) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Sign in to view orders.'], $status);
+        }
+
+        $query = DB::table('botkeeping_orders');
+        if (in_array($auth['role'], ['customer', 'subscriber'], true)) {
+            $query->where('customer_uid', $auth['uid']);
+        } elseif ($auth['role'] === 'branch_manager') {
+            $query->whereIn('status', [
+                'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+                'payment_received', 'out_for_delivery',
+            ]);
+        }
+
+        $orders = $query->orderBy('ordered_at', 'desc')->get();
+        $ids = array_map(function ($order) {
+            return $order->firestore_order_id;
+        }, $orders);
+        $items = empty($ids) ? collect() : collect(DB::table('botkeeping_order_items')
+            ->whereIn('firestore_order_id', $ids)->orderBy('id')->get())->groupBy('firestore_order_id');
+        $deducted = [];
+        if (Schema::hasTable('inventory_order_deductions') && !empty($ids)) {
+            $deducted = DB::table('inventory_order_deductions')
+                ->whereIn('order_id', $ids)->distinct()->pluck('order_id');
+        }
+
+        $data = [];
+        foreach ($orders as $order) {
+            $orderItems = isset($items[$order->firestore_order_id]) ? $items[$order->firestore_order_id] : collect();
+            $data[] = [
+                'id' => $order->firestore_order_id,
+                'customerUid' => $order->customer_uid,
+                'customerName' => $order->customer_name,
+                'customerEmail' => $order->customer_email,
+                'items' => $orderItems->map(function ($item) {
+                    return [
+                        'productId' => (int) $item->product_id,
+                        'name' => $item->product_name,
+                        'quantity' => (int) $item->quantity,
+                        'unitPrice' => (float) $item->unit_price,
+                        'imageUrl' => $item->image_url,
+                    ];
+                })->values()->all(),
+                'total' => (float) $order->total,
+                'fulfillment' => $order->fulfillment,
+                'deliveryAddress' => $order->delivery_address,
+                'customerNote' => $order->customer_note,
+                'status' => $order->status,
+                'orderNumber' => (int) $order->order_number,
+                'orderDate' => $order->order_date,
+                'orderDateTime' => $order->ordered_at,
+                'createdAt' => $order->created_at,
+                'updatedAt' => $order->updated_at,
+                'operatorName' => isset($order->operator_name) ? $order->operator_name : '',
+                'operatorNote' => isset($order->operator_note) ? $order->operator_note : '',
+                'itemPhotoUrl' => isset($order->item_photo_url) ? $order->item_photo_url : '',
+                'paymentProofUrl' => isset($order->payment_proof_url) ? $order->payment_proof_url : '',
+                'paymentSubmittedAt' => isset($order->payment_submitted_at) ? $order->payment_submitted_at : null,
+                'paymentReceivedAt' => isset($order->payment_received_at) ? $order->payment_received_at : null,
+                'outForDeliveryAt' => isset($order->out_for_delivery_at) ? $order->out_for_delivery_at : null,
+                'deliveredAt' => isset($order->delivered_at) ? $order->delivered_at : null,
+                'cancelledAt' => isset($order->cancelled_at) ? $order->cancelled_at : null,
+                'cancelledBy' => isset($order->cancelled_by) ? $order->cancelled_by : '',
+                'cancellationNote' => isset($order->cancellation_note) ? $order->cancellation_note : '',
+                'inventoryDeducted' => in_array($order->firestore_order_id, $deducted, true),
+                'botkeepingOrderSynced' => true,
+            ];
+        }
+
+        return $this->json(['data' => $data]);
+    }
+
+    public function syncOrderStatus(Request $request, $orderId)
+    {
+        if (!Schema::hasTable('botkeeping_orders')) {
+            return $this->json([
+                'message' => 'The Botkeeping app order migration has not been applied yet.',
+            ], 409);
+        }
+
+        $statuses = [
+            'approved',
+            'rejected',
+            'item_photo_sent',
+            'payment_submitted',
+            'payment_received',
+            'out_for_delivery',
+            'cancelled',
+        ];
+        $validator = Validator::make($request->all(), [
+            'status' => 'required|string|in:' . implode(',', $statuses),
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => 'The order status is invalid.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $auth = $this->firebaseAdmin($request, [
+            'customer',
+            'subscriber',
+            'farm_operator',
+            'branch_manager',
+        ]);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json([
+                'message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.',
+            ], $status);
+        }
+        if (empty($auth['uid'])) {
+            return $this->json(['message' => 'Sign in again before syncing this order.'], 401);
+        }
+
+        $orderStatus = $request->input('status');
+        $role = isset($auth['role']) ? $auth['role'] : '';
+        $roleCanSetStatus = [
+            'customer' => ['payment_submitted'],
+            'subscriber' => ['payment_submitted'],
+            'farm_operator' => ['approved', 'rejected', 'item_photo_sent', 'payment_received', 'out_for_delivery'],
+            'branch_manager' => ['cancelled'],
+        ];
+        if (empty($auth['local_dev']) && (!isset($roleCanSetStatus[$role]) ||
+            !in_array($orderStatus, $roleCanSetStatus[$role], true))) {
+            return $this->json(['message' => 'This account cannot change that order status.'], 403);
+        }
+        $order = DB::table('botkeeping_orders')
+            ->where('firestore_order_id', $orderId)
+            ->first();
+        if (!$order) {
+            return $this->json([
+                'message' => 'This order is not in Botkeeping yet. Retry order sync before changing its status.',
+            ], 404);
+        }
+        if (in_array($role, ['customer', 'subscriber'], true) &&
+            (string) $order->customer_uid !== (string) $auth['uid']) {
+            return $this->json(['message' => 'This order belongs to another customer.'], 403);
+        }
+
+        $updates = ['status' => $orderStatus, 'updated_at' => date('Y-m-d H:i:s')];
+        if ($role === 'farm_operator') $updates['operator_name'] = trim((string) $request->input('operator_name', isset($auth['name']) ? $auth['name'] : ''));
+        if ($request->has('operator_note')) $updates['operator_note'] = trim((string) $request->input('operator_note'));
+        if ($orderStatus === 'payment_submitted') $updates['payment_submitted_at'] = date('Y-m-d H:i:s');
+        if ($orderStatus === 'payment_received') $updates['payment_received_at'] = date('Y-m-d H:i:s');
+        if ($orderStatus === 'out_for_delivery') $updates['out_for_delivery_at'] = date('Y-m-d H:i:s');
+        if ($orderStatus === 'cancelled') {
+            $updates['cancelled_at'] = date('Y-m-d H:i:s');
+            $updates['cancelled_by'] = $auth['uid'];
+            $updates['cancellation_note'] = trim((string) $request->input('cancellation_note', ''));
+        }
+        DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update($updates);
+
+        return $this->json(['message' => 'Order updated in Botkeeping.']);
     }
 
     public function deductDeliveredOrder(Request $request, $orderId)
     {
-        if (!Schema::hasTable('inventory_order_deductions')) {
+        if (!Schema::hasTable('inventory_order_deductions') ||
+            !Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items')) {
             return $this->json([
-                'message' => 'The Botkeeping order stock migration has not been applied yet.',
+                'message' => 'The Botkeeping order and stock migrations have not been applied yet.',
             ], 409);
         }
 
-        $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
-            ? $matches[1]
-            : '';
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
-        if ($auth['status'] !== 200) {
+        if ($auth['status'] !== 200 || empty($auth['uid'])) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
-            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
+            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Sign in again to confirm delivery.'], $status);
         }
-        if (empty($auth['uid'])) {
-            return $this->json(['message' => 'Sign in again to confirm delivery.'], 401);
+
+        $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->first();
+        if (!$order || (string) $order->customer_uid !== (string) $auth['uid']) {
+            return $this->json(['message' => 'This order is not available to this account.'], 404);
         }
-        $uid = $auth['uid'];
+        if (!in_array($order->status, ['out_for_delivery', 'delivered'], true)) {
+            return $this->json(['message' => 'Only an order out for delivery can be confirmed.'], 409);
+        }
 
         $quantities = [];
-        if (!empty($auth['local_dev'])) {
-            if (!Schema::hasTable('botkeeping_orders') ||
-                !Schema::hasTable('botkeeping_order_items')) {
-                return $this->json([
-                    'message' => 'Botkeeping order tables are missing. Run php artisan migrate in Botkeeping.',
-                ], 409);
+        foreach (DB::table('botkeeping_order_items')->where('firestore_order_id', $orderId)->get() as $line) {
+            $productId = (int) $line->product_id;
+            $quantity = (int) $line->quantity;
+            if ($productId < 1 || $quantity < 1) {
+                return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
             }
-            $localOrder = DB::table('botkeeping_orders')
-                ->where('firestore_order_id', $orderId)
-                ->first();
-            if (!$localOrder) {
-                if ((string) $request->input('customer_uid') !== (string) $uid ||
-                    $request->input('status') !== 'delivered') {
-                    return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
-                }
-                // Orders created before Botkeeping mirroring was added can
-                // still deduct stock from the order data sent by the signed-in app.
-                $lines = $request->input('items', []);
-            } elseif ((string) $localOrder->customer_uid !== (string) $uid ||
-                $request->input('status') !== 'delivered') {
-                return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
-            } else {
-                $lines = DB::table('botkeeping_order_items')
-                    ->where('firestore_order_id', $orderId)
-                    ->get();
-            }
-            foreach ($lines as $line) {
-                $productId = (int) (is_array($line)
-                    ? (isset($line['productId']) ? $line['productId'] : 0)
-                    : (isset($line->product_id) ? $line->product_id : 0));
-                $quantity = (int) (is_array($line)
-                    ? (isset($line['quantity']) ? $line['quantity'] : 0)
-                    : (isset($line->quantity) ? $line->quantity : 0));
-                if ($productId < 1 || $quantity < 1) {
-                    return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
-                }
-                $quantities[$productId] = isset($quantities[$productId])
-                    ? $quantities[$productId] + $quantity
-                    : $quantity;
-            }
-        } else {
-            $projectId = config('services.firebase.project_id');
-            $orderResult = $this->firebaseRequest(
-                'https://firestore.googleapis.com/v1/projects/' . rawurlencode($projectId) .
-                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-                'GET',
-                null,
-                $token
-            );
-            if ($orderResult['status'] !== 200) {
-                return $this->json([
-                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'verify the delivered order'),
-                ], $orderResult['status'] === 0 ? 503 : 409);
-            }
-            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-            $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
-            $lines = isset($fields['items']['arrayValue']['values']) ? $fields['items']['arrayValue']['values'] : [];
-            if ($ownerUid !== $uid || $status !== 'delivered') {
-                return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
-            }
-
-            foreach ($lines as $line) {
-                $value = isset($line['mapValue']['fields']) ? $line['mapValue']['fields'] : [];
-                $productId = isset($value['productId']['integerValue']) ? (int) $value['productId']['integerValue'] : 0;
-                $quantity = isset($value['quantity']['integerValue']) ? (int) $value['quantity']['integerValue'] : 0;
-                if ($productId < 1 || $quantity < 1) {
-                    return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
-                }
-                $quantities[$productId] = isset($quantities[$productId])
-                    ? $quantities[$productId] + $quantity
-                    : $quantity;
-            }
+            $quantities[$productId] = isset($quantities[$productId]) ? $quantities[$productId] + $quantity : $quantity;
         }
         if (empty($quantities)) {
-            return $this->json(['message' => 'The delivered order has no items.'], 422);
+            return $this->json(['message' => 'The Botkeeping order has no saved items.'], 422);
         }
 
         try {
             DB::transaction(function () use ($orderId, $quantities) {
-                if (DB::table('inventory_order_deductions')->where('order_id', $orderId)->exists()) {
-                    return;
+                $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->lockForUpdate()->first();
+                if (!$order || !in_array($order->status, ['out_for_delivery', 'delivered'], true)) {
+                    throw new \RuntimeException('The order is no longer awaiting delivery confirmation.');
                 }
-                foreach ($quantities as $productId => $quantity) {
-                    $product = DB::table('products')->where('id', $productId)->lockForUpdate()->first();
-                    if (!$product) {
-                        throw new \RuntimeException('An ordered product no longer exists in Botkeeping.');
+                $alreadyDeducted = DB::table('inventory_order_deductions')->where('order_id', $orderId)->exists();
+                if (!$alreadyDeducted) {
+                    foreach ($quantities as $productId => $quantity) {
+                        $product = DB::table('products')->where('id', $productId)->lockForUpdate()->first();
+                        if (!$product) throw new \RuntimeException('An ordered product no longer exists in Botkeeping.');
+                        $added = (int) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
+                        $refilled = (int) DB::table('water_refillings')->where('pro_id', $productId)->sum(DB::raw('container_qty + others_qty'));
+                        $posSold = (int) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
+                        $orderSold = (int) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity');
+                        if ($added - $refilled - $posSold - $orderSold < $quantity) {
+                            throw new \RuntimeException('There is not enough stock remaining to confirm this delivery. Contact the farm operator.');
+                        }
                     }
-                    $added = (int) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-                    $refilled = (int) DB::table('water_refillings')->where('pro_id', $productId)->sum(DB::raw('container_qty + others_qty'));
-                    $posSold = (int) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
-                    $orderSold = (int) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity');
-                    if ($added - $refilled - $posSold - $orderSold < $quantity) {
-                        throw new \RuntimeException('There is not enough stock remaining to confirm this delivery. Contact the farm operator.');
-                    }
-                }
-                foreach ($quantities as $productId => $quantity) {
-                    DB::table('inventory_order_deductions')->insert([
-                        'order_id' => $orderId,
-                        'product_id' => $productId,
-                        'quantity' => $quantity,
-                        'created_at' => date('Y-m-d H:i:s'),
-                        'updated_at' => date('Y-m-d H:i:s'),
-                    ]);
-                }
-                if (Schema::hasTable('botkeeping_orders')) {
-                    DB::table('botkeeping_orders')
-                        ->where('firestore_order_id', $orderId)
-                        ->update([
-                            'status' => 'delivered',
-                            'updated_at' => date('Y-m-d H:i:s'),
+                    foreach ($quantities as $productId => $quantity) {
+                        DB::table('inventory_order_deductions')->insert([
+                            'order_id' => $orderId, 'product_id' => $productId, 'quantity' => $quantity,
+                            'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
                         ]);
+                    }
                 }
+                DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
+                    'status' => 'delivered', 'delivered_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+                ]);
             });
         } catch (\RuntimeException $error) {
             return $this->json(['message' => $error->getMessage()], 409);
         }
 
-        return $this->json(['message' => 'Delivered order stock was deducted in Botkeeping.']);
+        return $this->json(['message' => 'Delivery confirmed in Botkeeping and stock was deducted.']);
     }
-
     public function uploadOrderPhoto(Request $request, $orderId)
     {
         $kind = $request->input('kind');
@@ -528,9 +624,6 @@ class InventoryApiController extends Controller
             return $this->json(['message' => 'Photo type must be item or payment.'], 422);
         }
 
-        $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
-            ? $matches[1]
-            : '';
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
@@ -541,29 +634,17 @@ class InventoryApiController extends Controller
         }
         $uid = $auth['uid'];
 
-        if (empty($auth['local_dev'])) {
-            $orderResult = $this->firebaseRequest(
-                'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
-                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-                'GET',
-                null,
-                $token
-            );
-            if ($orderResult['status'] !== 200) {
-                return $this->json([
-                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'upload photo'),
-                ], $orderResult['status'] === 0 ? 503 : 403);
-            }
-
-            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-            $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
-            $canUpload = $kind === 'item'
-                ? ($uid !== $ownerUid && $status === 'approved')
-                : ($uid === $ownerUid && $status === 'item_photo_sent');
-            if (!$canUpload) {
-                return $this->json(['message' => 'This order is not accepting that photo from your account yet.'], 403);
-            }
+        $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->first();
+        if (!$order) {
+            return $this->json(['message' => 'Order not found in Botkeeping.'], 404);
+        }
+        $isCustomer = in_array($auth['role'], ['customer', 'subscriber'], true) &&
+            (string) $order->customer_uid === (string) $uid;
+        $canUpload = !empty($auth['local_dev']) || ($kind === 'item'
+            ? ($auth['role'] === 'farm_operator' && $order->status === 'approved')
+            : ($isCustomer && $order->status === 'item_photo_sent'));
+        if (!$canUpload) {
+            return $this->json(['message' => 'This order is not accepting that photo from your account yet.'], 403);
         }
 
         $validator = Validator::make($request->all(), [
@@ -604,8 +685,14 @@ class InventoryApiController extends Controller
         $fileName = $kind . '_' . $suffix . '.' . $extension;
         $photo->move($directory, $fileName);
 
+        $photoUrl = url('api/v1/orders/' . rawurlencode($orderId) . '/photo/' . rawurlencode($fileName));
+        DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
+            ($kind === 'item' ? 'item_photo_url' : 'payment_proof_url') => $photoUrl,
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+
         return $this->json([
-            'photo_url' => url('api/v1/orders/' . rawurlencode($orderId) . '/photo/' . rawurlencode($fileName)),
+            'photo_url' => $photoUrl,
             'message' => 'Order photo uploaded securely to Botkeeping.',
         ], 201);
     }
@@ -616,9 +703,6 @@ class InventoryApiController extends Controller
             return $this->json(['message' => 'Order photo not found.'], 404);
         }
 
-        $token = preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)
-            ? $matches[1]
-            : '';
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
@@ -629,39 +713,16 @@ class InventoryApiController extends Controller
         }
         $uid = $auth['uid'];
 
-        if (empty($auth['local_dev'])) {
-            $orderResult = $this->firebaseRequest(
-                'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
-                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-                'GET',
-                null,
-                $token
-            );
-            if ($orderResult['status'] !== 200) {
-                return $this->json([
-                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'view photo'),
-                ], $orderResult['status'] === 0 ? 503 : 403);
-            }
-
-            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-            $isOwner = $uid === $ownerUid;
-            $isOrderOperator = !$isOwner &&
-                (isset($fields['status']['stringValue']) || isset($fields['items']['arrayValue']));
-            $allowed = $isOwner || $isOrderOperator;
-            $photoFields = $fileName !== '' && strpos($fileName, 'item_') === 0
-                ? ['itemPhotoUrl']
-                : ['paymentProofUrl'];
-            $referenced = false;
-            foreach ($photoFields as $field) {
-                if (isset($fields[$field]['stringValue'])) {
-                    $path = parse_url($fields[$field]['stringValue'], PHP_URL_PATH);
-                    if (basename((string) $path) === $fileName) $referenced = true;
-                }
-            }
-            if (!$allowed || !$referenced) {
-                return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
-            }
+        $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->first();
+        if (!$order) {
+            return $this->json(['message' => 'Order not found in Botkeeping.'], 404);
+        }
+        $photoUrl = strpos($fileName, 'item_') === 0 ? $order->item_photo_url : $order->payment_proof_url;
+        $isOwner = (string) $uid === (string) $order->customer_uid;
+        $isOperator = in_array($auth['role'], ['farm_operator', 'branch_manager'], true);
+        if ((empty($auth['local_dev']) && !$isOwner && !$isOperator) ||
+            basename((string) parse_url((string) $photoUrl, PHP_URL_PATH)) !== $fileName) {
+            return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
         }
 
         $path = storage_path('app/order-media/' . $orderId . '/' . $fileName);
@@ -750,7 +811,7 @@ class InventoryApiController extends Controller
                 }
             }
 
-            return ['status' => 200, 'uid' => $uid, 'local_dev' => true];
+            return ['status' => 200, 'uid' => $uid, 'role' => 'local_dev', 'local_dev' => true];
         }
 
         if (!preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
@@ -835,7 +896,7 @@ class InventoryApiController extends Controller
             : '';
 
         return in_array($role, $allowedRoles, true)
-            ? ['status' => 200, 'uid' => $uid]
+            ? ['status' => 200, 'uid' => $uid, 'role' => $role]
             : ['status' => 403, 'message' => 'This Firebase account cannot access inventory.'];
     }
 
