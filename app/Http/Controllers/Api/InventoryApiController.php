@@ -48,6 +48,7 @@ class InventoryApiController extends Controller
             ->select(
                 'prod.id',
                 'prod.name',
+                'prod.description',
                 'prod.vendor_id',
                 'prod.cost_price',
                 'prod.price as selling_price',
@@ -98,6 +99,7 @@ class InventoryApiController extends Controller
             $data[] = [
                 'id' => (int) $product->id,
                 'name' => $product->name,
+                'description' => $product->description,
                 'vendor_id' => (int) $product->vendor_id,
                 'supplier' => $supplier,
                 'cost_price' => $cost,
@@ -226,6 +228,156 @@ class InventoryApiController extends Controller
         return $this->json(['message' => 'Stock quantity added in Botkeeping.']);
     }
 
+    public function storeCustomerOrder(Request $request)
+    {
+        if (!Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items') ||
+            !Schema::hasTable('botkeeping_order_daily_sequences')) {
+            return $this->json([
+                'message' => 'Botkeeping order tables are missing. Run php artisan migrate in Botkeeping.',
+            ], 409);
+        }
+
+        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json([
+                'message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.',
+            ], $status);
+        }
+        if (empty($auth['uid'])) {
+            return $this->json(['message' => 'Sign in again before placing an order.'], 401);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'firestore_order_id' => 'required|string|max:64|regex:/^[A-Za-z0-9_-]+$/',
+            'customer_uid' => 'required|string|max:128',
+            'customer_name' => 'required|string|max:255',
+            'customer_email' => 'string|max:255',
+            'items' => 'required|array|min:1',
+            'items.*.productId' => 'required|integer|min:1',
+            'items.*.name' => 'required|string|max:255',
+            'items.*.quantity' => 'required|integer|min:1',
+            'items.*.unitPrice' => 'required|numeric|min:0',
+            'items.*.imageUrl' => 'string|max:2048',
+            'total' => 'required|numeric|min:0',
+            'fulfillment' => 'required|in:delivery,pickup',
+            'delivery_address' => 'string',
+            'customer_note' => 'string',
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => 'The order details are incomplete or invalid.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+        if ((string) $request->input('customer_uid') !== (string) $auth['uid']) {
+            return $this->json(['message' => 'The signed-in account does not match this order.'], 403);
+        }
+
+        $items = $request->input('items');
+        $calculatedTotal = 0;
+        foreach ($items as $item) {
+            $calculatedTotal += (int) $item['quantity'] * (float) $item['unitPrice'];
+        }
+        if (abs($calculatedTotal - (float) $request->input('total')) > 0.01) {
+            return $this->json(['message' => 'The order total does not match its items.'], 422);
+        }
+
+        $now = \Carbon\Carbon::now('Asia/Manila');
+        $orderDate = $now->toDateString();
+        $orderedAt = $now->toDateTimeString();
+        $timestamp = $now->toDateTimeString();
+
+        try {
+            $savedOrder = DB::transaction(function () use (
+                $request,
+                $items,
+                $orderDate,
+                $orderedAt,
+                $timestamp
+            ) {
+                DB::statement(
+                    'INSERT IGNORE INTO botkeeping_order_daily_sequences '
+                    . '(order_date, last_number, created_at, updated_at) VALUES (?, 0, ?, ?)',
+                    [$orderDate, $timestamp, $timestamp]
+                );
+                $sequence = DB::table('botkeeping_order_daily_sequences')
+                    ->where('order_date', $orderDate)
+                    ->lockForUpdate()
+                    ->first();
+
+                $existing = DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $request->input('firestore_order_id'))
+                    ->first();
+                if ($existing) {
+                    return [
+                        'order_number' => (int) $existing->order_number,
+                        'order_date' => $existing->order_date,
+                        'ordered_at' => $existing->ordered_at,
+                    ];
+                }
+
+                $orderNumber = ((int) $sequence->last_number) + 1;
+                DB::table('botkeeping_order_daily_sequences')
+                    ->where('order_date', $orderDate)
+                    ->update([
+                        'last_number' => $orderNumber,
+                        'updated_at' => $timestamp,
+                    ]);
+
+                $dbOrderId = DB::table('botkeeping_orders')->insertGetId([
+                    'firestore_order_id' => $request->input('firestore_order_id'),
+                    'order_date' => $orderDate,
+                    'order_number' => $orderNumber,
+                    'customer_uid' => $request->input('customer_uid'),
+                    'customer_name' => $request->input('customer_name'),
+                    'customer_email' => $request->input('customer_email'),
+                    'fulfillment' => $request->input('fulfillment'),
+                    'delivery_address' => $request->input('delivery_address'),
+                    'customer_note' => $request->input('customer_note'),
+                    'total' => round((float) $request->input('total'), 2),
+                    'status' => 'submitted',
+                    'ordered_at' => $orderedAt,
+                    'created_at' => $timestamp,
+                    'updated_at' => $timestamp,
+                ]);
+
+                foreach ($items as $item) {
+                    $quantity = (int) $item['quantity'];
+                    $unitPrice = round((float) $item['unitPrice'], 2);
+                    DB::table('botkeeping_order_items')->insert([
+                        'botkeeping_order_id' => $dbOrderId,
+                        'firestore_order_id' => $request->input('firestore_order_id'),
+                        'product_id' => (int) $item['productId'],
+                        'product_name' => $item['name'],
+                        'quantity' => $quantity,
+                        'unit_price' => $unitPrice,
+                        'line_total' => round($quantity * $unitPrice, 2),
+                        'image_url' => isset($item['imageUrl']) ? $item['imageUrl'] : '',
+                        'created_at' => $timestamp,
+                        'updated_at' => $timestamp,
+                    ]);
+                }
+
+                return [
+                    'order_number' => $orderNumber,
+                    'order_date' => $orderDate,
+                    'ordered_at' => $orderedAt,
+                ];
+            });
+        } catch (\Exception $error) {
+            return $this->json(['message' => 'Botkeeping could not save this order. Check the database connection and order-table migration.'], 500);
+        }
+
+        $orderedAtIso = \Carbon\Carbon::parse($savedOrder['ordered_at'], 'Asia/Manila')->toIso8601String();
+        return $this->json([
+            'order_number' => (int) $savedOrder['order_number'],
+            'order_date' => $savedOrder['order_date'],
+            'ordered_at' => $orderedAtIso,
+        ], 201);
+    }
+
     public function deductDeliveredOrder(Request $request, $orderId)
     {
         if (!Schema::hasTable('inventory_order_deductions')) {
@@ -247,34 +399,80 @@ class InventoryApiController extends Controller
         }
         $uid = $auth['uid'];
 
-        $projectId = config('services.firebase.project_id');
-        $orderResult = $this->firebaseRequest(
-            'https://firestore.googleapis.com/v1/projects/' . rawurlencode($projectId) .
-                '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-            'GET',
-            null,
-            $token
-        );
-        if ($orderResult['status'] !== 200) {
-            return $this->json(['message' => 'Could not verify the delivered order in Firestore.'], 409);
-        }
-        $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-        $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-        $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
-        $lines = isset($fields['items']['arrayValue']['values']) ? $fields['items']['arrayValue']['values'] : [];
-        if ($ownerUid !== $uid || $status !== 'delivered') {
-            return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
-        }
-
         $quantities = [];
-        foreach ($lines as $line) {
-            $value = isset($line['mapValue']['fields']) ? $line['mapValue']['fields'] : [];
-            $productId = isset($value['productId']['integerValue']) ? (int) $value['productId']['integerValue'] : 0;
-            $quantity = isset($value['quantity']['integerValue']) ? (int) $value['quantity']['integerValue'] : 0;
-            if ($productId < 1 || $quantity < 1) {
-                return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
+        if (!empty($auth['local_dev'])) {
+            if (!Schema::hasTable('botkeeping_orders') ||
+                !Schema::hasTable('botkeeping_order_items')) {
+                return $this->json([
+                    'message' => 'Botkeeping order tables are missing. Run php artisan migrate in Botkeeping.',
+                ], 409);
             }
-            $quantities[$productId] = isset($quantities[$productId]) ? $quantities[$productId] + $quantity : $quantity;
+            $localOrder = DB::table('botkeeping_orders')
+                ->where('firestore_order_id', $orderId)
+                ->first();
+            if (!$localOrder) {
+                if ((string) $request->input('customer_uid') !== (string) $uid ||
+                    $request->input('status') !== 'delivered') {
+                    return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
+                }
+                // Orders created before Botkeeping mirroring was added can
+                // still deduct stock from the order data sent by the signed-in app.
+                $lines = $request->input('items', []);
+            } elseif ((string) $localOrder->customer_uid !== (string) $uid ||
+                $request->input('status') !== 'delivered') {
+                return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
+            } else {
+                $lines = DB::table('botkeeping_order_items')
+                    ->where('firestore_order_id', $orderId)
+                    ->get();
+            }
+            foreach ($lines as $line) {
+                $productId = (int) (is_array($line)
+                    ? (isset($line['productId']) ? $line['productId'] : 0)
+                    : (isset($line->product_id) ? $line->product_id : 0));
+                $quantity = (int) (is_array($line)
+                    ? (isset($line['quantity']) ? $line['quantity'] : 0)
+                    : (isset($line->quantity) ? $line->quantity : 0));
+                if ($productId < 1 || $quantity < 1) {
+                    return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
+                }
+                $quantities[$productId] = isset($quantities[$productId])
+                    ? $quantities[$productId] + $quantity
+                    : $quantity;
+            }
+        } else {
+            $projectId = config('services.firebase.project_id');
+            $orderResult = $this->firebaseRequest(
+                'https://firestore.googleapis.com/v1/projects/' . rawurlencode($projectId) .
+                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
+                'GET',
+                null,
+                $token
+            );
+            if ($orderResult['status'] !== 200) {
+                return $this->json([
+                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'verify the delivered order'),
+                ], $orderResult['status'] === 0 ? 503 : 409);
+            }
+            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
+            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
+            $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
+            $lines = isset($fields['items']['arrayValue']['values']) ? $fields['items']['arrayValue']['values'] : [];
+            if ($ownerUid !== $uid || $status !== 'delivered') {
+                return $this->json(['message' => 'Only the customer can confirm receipt for a delivered order.'], 403);
+            }
+
+            foreach ($lines as $line) {
+                $value = isset($line['mapValue']['fields']) ? $line['mapValue']['fields'] : [];
+                $productId = isset($value['productId']['integerValue']) ? (int) $value['productId']['integerValue'] : 0;
+                $quantity = isset($value['quantity']['integerValue']) ? (int) $value['quantity']['integerValue'] : 0;
+                if ($productId < 1 || $quantity < 1) {
+                    return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
+                }
+                $quantities[$productId] = isset($quantities[$productId])
+                    ? $quantities[$productId] + $quantity
+                    : $quantity;
+            }
         }
         if (empty($quantities)) {
             return $this->json(['message' => 'The delivered order has no items.'], 422);
@@ -307,6 +505,14 @@ class InventoryApiController extends Controller
                         'updated_at' => date('Y-m-d H:i:s'),
                     ]);
                 }
+                if (Schema::hasTable('botkeeping_orders')) {
+                    DB::table('botkeeping_orders')
+                        ->where('firestore_order_id', $orderId)
+                        ->update([
+                            'status' => 'delivered',
+                            'updated_at' => date('Y-m-d H:i:s'),
+                        ]);
+                }
             });
         } catch (\RuntimeException $error) {
             return $this->json(['message' => $error->getMessage()], 409);
@@ -335,41 +541,52 @@ class InventoryApiController extends Controller
         }
         $uid = $auth['uid'];
 
-        $orderResult = $this->firebaseRequest(
-            'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
-                '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-            'GET',
-            null,
-            $token
-        );
-        if ($orderResult['status'] !== 200) {
-            return $this->json(['message' => 'Your account cannot access this order.'], 403);
-        }
+        if (empty($auth['local_dev'])) {
+            $orderResult = $this->firebaseRequest(
+                'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
+                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
+                'GET',
+                null,
+                $token
+            );
+            if ($orderResult['status'] !== 200) {
+                return $this->json([
+                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'upload photo'),
+                ], $orderResult['status'] === 0 ? 503 : 403);
+            }
 
-        $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-        $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-        $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
-        $canUpload = $kind === 'item'
-            ? ($uid !== $ownerUid && $status === 'approved')
-            : ($uid === $ownerUid && $status === 'item_photo_sent');
-        if (!$canUpload) {
-            return $this->json(['message' => 'This order is not accepting that photo from your account yet.'], 403);
+            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
+            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
+            $status = isset($fields['status']['stringValue']) ? $fields['status']['stringValue'] : '';
+            $canUpload = $kind === 'item'
+                ? ($uid !== $ownerUid && $status === 'approved')
+                : ($uid === $ownerUid && $status === 'item_photo_sent');
+            if (!$canUpload) {
+                return $this->json(['message' => 'This order is not accepting that photo from your account yet.'], 403);
+            }
         }
 
         $validator = Validator::make($request->all(), [
-            'photo' => 'required|image|mimes:jpeg,jpg,png,webp|max:8192',
+            'photo' => 'required|file|max:8192',
         ]);
         if ($validator->fails()) {
             return $this->json([
-                'message' => 'Choose a JPEG, PNG, or WebP image under 8 MB.',
+                'message' => 'Choose an image under 8 MB.',
                 'errors' => $validator->errors(),
             ], 422);
         }
 
         $photo = $request->file('photo');
+        $mimeType = strtolower((string) $photo->getMimeType());
+        if (strpos($mimeType, 'image/') !== 0 || $mimeType === 'image/svg+xml') {
+            return $this->json(['message' => 'The selected file is not a supported photo.'], 422);
+        }
         $extension = strtolower($photo->getClientOriginalExtension());
-        if (!in_array($extension, ['jpeg', 'jpg', 'png', 'webp'], true)) {
-            $extension = 'jpg';
+        if (!preg_match('/^[a-z0-9]{1,10}$/', $extension)) {
+            $extension = strtolower((string) $photo->guessExtension());
+            if (!preg_match('/^[a-z0-9]{1,10}$/', $extension)) {
+                $extension = 'img';
+            }
         }
         $directory = storage_path('app/order-media/' . $orderId);
         if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
@@ -395,7 +612,7 @@ class InventoryApiController extends Controller
 
     public function showOrderPhoto(Request $request, $orderId, $fileName)
     {
-        if (!preg_match('/^(item|payment)_[a-f0-9]{24}\.(jpeg|jpg|png|webp)$/', $fileName)) {
+        if (!preg_match('/^(item|payment)_[a-f0-9]{24}\.[a-z0-9]{1,10}$/', $fileName)) {
             return $this->json(['message' => 'Order photo not found.'], 404);
         }
 
@@ -412,35 +629,39 @@ class InventoryApiController extends Controller
         }
         $uid = $auth['uid'];
 
-        $orderResult = $this->firebaseRequest(
-            'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
-                '/databases/(default)/documents/orders/' . rawurlencode($orderId),
-            'GET',
-            null,
-            $token
-        );
-        if ($orderResult['status'] !== 200) {
-            return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
-        }
-
-        $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
-        $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
-        $isOwner = $uid === $ownerUid;
-        $isOrderOperator = !$isOwner &&
-            (isset($fields['status']['stringValue']) || isset($fields['items']['arrayValue']));
-        $allowed = $isOwner || $isOrderOperator;
-        $photoFields = $fileName !== '' && strpos($fileName, 'item_') === 0
-            ? ['itemPhotoUrl']
-            : ['paymentProofUrl'];
-        $referenced = false;
-        foreach ($photoFields as $field) {
-            if (isset($fields[$field]['stringValue'])) {
-                $path = parse_url($fields[$field]['stringValue'], PHP_URL_PATH);
-                if (basename((string) $path) === $fileName) $referenced = true;
+        if (empty($auth['local_dev'])) {
+            $orderResult = $this->firebaseRequest(
+                'https://firestore.googleapis.com/v1/projects/' . rawurlencode(config('services.firebase.project_id')) .
+                    '/databases/(default)/documents/orders/' . rawurlencode($orderId),
+                'GET',
+                null,
+                $token
+            );
+            if ($orderResult['status'] !== 200) {
+                return $this->json([
+                    'message' => $this->firestoreOrderAccessMessage($orderResult, 'view photo'),
+                ], $orderResult['status'] === 0 ? 503 : 403);
             }
-        }
-        if (!$allowed || !$referenced) {
-            return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
+
+            $fields = isset($orderResult['data']['fields']) ? $orderResult['data']['fields'] : [];
+            $ownerUid = isset($fields['customerUid']['stringValue']) ? $fields['customerUid']['stringValue'] : '';
+            $isOwner = $uid === $ownerUid;
+            $isOrderOperator = !$isOwner &&
+                (isset($fields['status']['stringValue']) || isset($fields['items']['arrayValue']));
+            $allowed = $isOwner || $isOrderOperator;
+            $photoFields = $fileName !== '' && strpos($fileName, 'item_') === 0
+                ? ['itemPhotoUrl']
+                : ['paymentProofUrl'];
+            $referenced = false;
+            foreach ($photoFields as $field) {
+                if (isset($fields[$field]['stringValue'])) {
+                    $path = parse_url($fields[$field]['stringValue'], PHP_URL_PATH);
+                    if (basename((string) $path) === $fileName) $referenced = true;
+                }
+            }
+            if (!$allowed || !$referenced) {
+                return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
+            }
         }
 
         $path = storage_path('app/order-media/' . $orderId . '/' . $fileName);
@@ -510,13 +731,29 @@ class InventoryApiController extends Controller
     /** Verify the caller's Firebase token and then read their role from Firestore. */
     private function firebaseAdmin(Request $request, array $allowedRoles = ['admin'])
     {
-        $localAddresses = ['127.0.0.1', '::1'];
+        $localAddresses = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
         $localDevelopmentRequest = config('services.inventory_api.allow_local_dev') &&
             in_array($request->ip(), $localAddresses, true);
-        if (!preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
-            if ($localDevelopmentRequest) {
-                return ['status' => 200];
+        if ($localDevelopmentRequest) {
+            // Resolve the UID for local order flows without requiring the
+            // XAMPP host to make outbound Firebase requests. This path only
+            // applies when local development is enabled on a loopback request.
+            $uid = '';
+            if (preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
+                $tokenParts = explode('.', $matches[1]);
+                if (isset($tokenParts[1])) {
+                    $payload = base64_decode(strtr($tokenParts[1], '-_', '+/'));
+                    $claims = $payload === false ? null : json_decode($payload, true);
+                    if (is_array($claims)) {
+                        $uid = (string) ($claims['user_id'] ?? $claims['sub'] ?? '');
+                    }
+                }
             }
+
+            return ['status' => 200, 'uid' => $uid, 'local_dev' => true];
+        }
+
+        if (!preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
             return ['status' => 401, 'message' => 'Sign in to the Smart Water app first.'];
         }
 
@@ -600,6 +837,20 @@ class InventoryApiController extends Controller
         return in_array($role, $allowedRoles, true)
             ? ['status' => 200, 'uid' => $uid]
             : ['status' => 403, 'message' => 'This Firebase account cannot access inventory.'];
+    }
+
+    private function firestoreOrderAccessMessage(array $result, $action)
+    {
+        $status = isset($result['status']) ? (int) $result['status'] : 0;
+        if ($status === 0) {
+            $detail = isset($result['transport_error']) ? ': ' . $result['transport_error'] : '';
+            return 'Botkeeping could not connect to Firestore to ' . $action . $detail;
+        }
+
+        $detail = isset($result['data']['error']['message'])
+            ? ': ' . $result['data']['error']['message']
+            : '';
+        return 'Firestore rejected the request to ' . $action . ' (HTTP ' . $status . ')' . $detail;
     }
 
     /** Make a small HTTPS JSON request without adding a database credential to the app. */
