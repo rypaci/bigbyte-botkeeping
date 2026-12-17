@@ -240,6 +240,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     // Route::get('report/download', 'ReportController@download');
     Route::get('report', 'ReportController@index2');
     Route::get('report-old', 'ReportController@index');
+    Route::get('bigbyte-app/app-orders', 'BigbyteAppController@appOrders');
     Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
     Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
