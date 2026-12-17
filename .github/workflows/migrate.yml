@@ -31,16 +31,20 @@ jobs:
           command_timeout: 15m
           capture_stdout: true
           script: |
-            # `set -e` is what makes a failing command fail the run; this action
-            # has no script_stop input and would otherwise exit with the status
-            # of its *last* command.
-            set -euo pipefail
+            # Keep the SSH action's outer command successful so it can close
+            # its captured stdout delimiter even when a migration command fails.
+            # The inner Bash keeps fail-fast behavior; its exit code is reported
+            # to the following GitHub Actions step through a marker.
+            set -uo pipefail
 
             # Sentinel. This account has had shell access disabled before, in
             # which case the host prints a notice, exits 0, and the action
             # reports success while nothing ran at all. The step after this one
             # greps for this marker so a silent no-op fails loudly.
             echo "__MIGRATE_SHELL_OK__"
+
+            MIGRATE_STATUS=0
+            bash -euo pipefail <<'MIGRATE_SCRIPT' || MIGRATE_STATUS=$?
 
             cd /home/bigbyte/public_html/botkeeping
 
@@ -96,6 +100,13 @@ jobs:
 
             # Keep the 10 most recent snapshots.
             ls -1t storage/db-backups/pre-migrate-*.sql 2>/dev/null | tail -n +11 | xargs -r rm -f
+            MIGRATE_SCRIPT
+
+            if [ "$MIGRATE_STATUS" -eq 0 ]; then
+              echo "__MIGRATE_COMMANDS_OK__"
+            else
+              echo "__MIGRATE_COMMANDS_FAILED__:$MIGRATE_STATUS"
+            fi
 
       - name: Fail if the server shell never ran
         # Without this, a host with shell access disabled makes the step above
@@ -105,9 +116,15 @@ jobs:
           OUT: ${{ steps.ssh.outputs.stdout }}
         run: |
           if ! printf '%s' "$OUT" | grep -q "__MIGRATE_SHELL_OK__"; then
+            printf '%s\n' "$OUT" | tail -n 80
             echo "::error::The migration script never executed on the server."
             echo "Shell access is probably disabled for this cPanel account."
             echo "Enable it in WHM > Account Functions > Manage Shell Access (Jailed Shell)."
+            exit 1
+          fi
+          if ! printf '%s' "$OUT" | grep -q "__MIGRATE_COMMANDS_OK__"; then
+            printf '%s\n' "$OUT" | tail -n 80
+            echo "::error::The server shell ran, but the migration script failed. Review its output above."
             exit 1
           fi
           echo "Server shell executed the script."
