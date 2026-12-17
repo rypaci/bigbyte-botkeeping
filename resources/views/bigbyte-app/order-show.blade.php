@@ -7,7 +7,7 @@
 @section('content')
 <div class="content-wrapper">
     <section class="content-header">
-        <h1>Order #{{ $order->order_number }}</h1>
+        <h1>Order #{{ isset($order->order_number) ? $order->order_number : '—' }}</h1>
         <p>Order details from the Bigbyte app.</p>
     </section>
 
@@ -24,9 +24,33 @@
             </div>
             <div class="box-body">
                 <?php
-                    $status = strtolower($order->status);
-                    $isPickup = strtolower($order->fulfillment) === 'pickup';
-                    $paymentMethod = strtolower($order->payment_method ?: 'gcash');
+                    $status = isset($order->status) && $order->status !== ''
+                        ? strtolower((string) $order->status)
+                        : 'unknown';
+                    $fulfillment = isset($order->fulfillment)
+                        ? strtolower((string) $order->fulfillment)
+                        : '';
+                    $isPickup = $fulfillment === 'pickup';
+                    $paymentMethod = isset($order->payment_method) && $order->payment_method !== ''
+                        ? strtolower((string) $order->payment_method)
+                        : 'gcash';
+                    $customerName = isset($order->customer_name) && $order->customer_name !== ''
+                        ? $order->customer_name
+                        : 'Customer';
+                    $customerEmail = isset($order->customer_email) && $order->customer_email !== ''
+                        ? $order->customer_email
+                        : 'No email provided';
+                    $customerPhone = isset($order->customer_phone) && $order->customer_phone !== ''
+                        ? $order->customer_phone
+                        : 'No contact number provided';
+                    $orderedAt = null;
+                    if (isset($order->ordered_at) && $order->ordered_at !== '') {
+                        try {
+                            $orderedAt = \Carbon\Carbon::parse($order->ordered_at, 'Asia/Manila');
+                        } catch (\Exception $error) {
+                            $orderedAt = null;
+                        }
+                    }
                     $isCashPickup = $isPickup && $paymentMethod === 'cash';
                     $statusLabels = [
                         'submitted' => 'Pending farm operator confirmation',
@@ -55,16 +79,16 @@
 
                 <div class="row">
                     <div class="col-sm-6">
-                        <p><strong>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in customer' : 'Customer' }}:</strong> {{ $order->customer_name }}</p>
+                        <p><strong>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in customer' : 'Customer' }}:</strong> {{ $customerName }}</p>
                         <p><strong>Order source:</strong> {{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in sale' : 'App order' }}</p>
-                        <p><strong>Email:</strong> {{ $order->customer_email ?: 'No email provided' }}</p>
-                        <p><strong>Contact number:</strong> {{ $order->customer_phone ?: 'No contact number provided' }}</p>
-                        <p><strong>Fulfillment:</strong> {{ ucfirst($order->fulfillment) }}</p>
+                        <p><strong>Email:</strong> {{ $customerEmail }}</p>
+                        <p><strong>Contact number:</strong> {{ $customerPhone }}</p>
+                        <p><strong>Fulfillment:</strong> {{ $fulfillment !== '' ? ucfirst($fulfillment) : 'Unknown' }}</p>
                         <p><strong>Payment method:</strong> {{ $paymentMethod === 'cash' ? 'Cash on pickup' : 'GCash QR' }}</p>
-                        @if($order->delivery_fee_amount !== null)
-                            <p><strong>Maxim delivery fee:</strong> &#8369;{{ number_format($order->delivery_fee_amount, 2) }}</p>
-                            <p><strong>Delivery quote screenshot:</strong> {{ $order->delivery_quote_url ? 'Saved with order' : 'Not yet uploaded' }}</p>
-                            <p><strong>Delivery payment proof:</strong> {{ $order->delivery_payment_proof_url ? 'Submitted' : 'Not yet submitted' }}</p>
+                        @if(isset($order->delivery_fee_amount) && $order->delivery_fee_amount !== null)
+                            <p><strong>Maxim delivery fee:</strong> &#8369;{{ number_format((float) $order->delivery_fee_amount, 2) }}</p>
+                            <p><strong>Delivery quote screenshot:</strong> {{ isset($order->delivery_quote_url) && $order->delivery_quote_url ? 'Saved with order' : 'Not yet uploaded' }}</p>
+                            <p><strong>Delivery payment proof:</strong> {{ isset($order->delivery_payment_proof_url) && $order->delivery_payment_proof_url ? 'Submitted' : 'Not yet submitted' }}</p>
                         @endif
                         @if($isPickup)
                             <p><strong>Pickup status:</strong> {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}</p>
@@ -78,8 +102,8 @@
                                 {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}
                             </span>
                         </p>
-                        <p><strong>Ordered:</strong> {{ \Carbon\Carbon::parse($order->ordered_at, 'Asia/Manila')->format('M d, Y h:i A') }}</p>
-                        <p><strong>Total:</strong> &#8369;{{ number_format($order->total, 2) }}</p>
+                        <p><strong>Ordered:</strong> {{ $orderedAt ? $orderedAt->format('M d, Y h:i A') : 'Date unavailable' }}</p>
+                        <p><strong>Total:</strong> &#8369;{{ number_format(isset($order->total) ? (float) $order->total : 0, 2) }}</p>
                         @if(!empty($order->customer_note))
                             <p><strong>Customer note:</strong> {{ $order->customer_note }}</p>
                         @endif
@@ -128,10 +152,10 @@
                         <tbody>
                             @forelse($items as $item)
                                 <tr>
-                                    <td>{{ $item->product_name }}</td>
-                                    <td class="text-right">{{ number_format($item->quantity) }}</td>
-                                    <td class="text-right">&#8369;{{ number_format($item->unit_price, 2) }}</td>
-                                    <td class="text-right">&#8369;{{ number_format($item->line_total, 2) }}</td>
+                                    <td>{{ isset($item->product_name) && $item->product_name !== '' ? $item->product_name : 'Item details unavailable' }}</td>
+                                    <td class="text-right">{{ number_format(isset($item->quantity) ? (float) $item->quantity : 0) }}</td>
+                                    <td class="text-right">&#8369;{{ number_format(isset($item->unit_price) ? (float) $item->unit_price : 0, 2) }}</td>
+                                    <td class="text-right">&#8369;{{ number_format(isset($item->line_total) ? (float) $item->line_total : 0, 2) }}</td>
                                 </tr>
                             @empty
                                 <tr><td colspan="4" class="text-muted">No item details are available.</td></tr>
