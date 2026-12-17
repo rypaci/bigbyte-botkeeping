@@ -67,7 +67,7 @@ class InventoryApiController extends Controller
                 'vendors.company_name',
                 'vendors.individual',
                 DB::raw('(SELECT COALESCE(SUM(inv.added_qty), 0) FROM inventories inv WHERE inv.pro_id = prod.id) as total_added_qty'),
-                DB::raw('(SELECT COALESCE(SUM(wr.container_qty + wr.others_qty), 0) FROM water_refillings wr WHERE wr.pro_id = prod.id) + (SELECT COALESCE(SUM(ps.qty), 0) FROM p_o_s_soldstocks ps WHERE ps.product_id = prod.id) + ' . $orderDeductionSql . ' as sold_qty')
+                DB::raw('(SELECT COALESCE(SUM(ps.qty), 0) FROM p_o_s_soldstocks ps WHERE ps.product_id = prod.id) + ' . $orderDeductionSql . ' as sold_qty')
             )
             ->orderBy('prod.name', 'ASC')
             ->orderBy('prod.sr_priority', 'ASC')
@@ -779,10 +779,9 @@ class InventoryApiController extends Controller
                         $product = DB::table('products')->where('id', $productId)->lockForUpdate()->first();
                         if (!$product) throw new \RuntimeException('An ordered product no longer exists in Botkeeping.');
                         $added = (int) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-                        $refilled = (int) DB::table('water_refillings')->where('pro_id', $productId)->sum(DB::raw('container_qty + others_qty'));
                         $posSold = (int) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
                         $orderSold = (int) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity');
-                        if ($added - $refilled - $posSold - $orderSold < $quantity) {
+                        if ($added - $posSold - $orderSold < $quantity) {
                             throw new \RuntimeException('There is not enough stock remaining to confirm this delivery. Contact the farm operator.');
                         }
                     }
