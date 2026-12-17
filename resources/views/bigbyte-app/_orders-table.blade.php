@@ -107,6 +107,17 @@
                                     </button>
                                 </form>
                             @endif
+                            @if(isset($showDelete) && $showDelete)
+                                <form method="POST"
+                                      action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/delete') }}"
+                                      style="display: inline-block; margin: 0;"
+                                      onsubmit="return confirm('Permanently delete completed order #{{ $order->order_number }}? Its stock ledger entries will remain.');">
+                                    {{ csrf_field() }}
+                                    <button type="submit" class="btn btn-danger btn-xs" title="Delete completed order">
+                                        <i class="fa fa-trash"></i> Delete
+                                    </button>
+                                </form>
+                            @endif
                         </div>
                     </td>
                 </tr>
