@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use DB;
 use Auth;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class BigbyteAppController extends Controller
@@ -30,52 +31,61 @@ class BigbyteAppController extends Controller
     public function orderHistory()
     {
         $canDeleteCompletedOrders = Auth::user()->role === 'admin';
-        $tablesReady = Schema::hasTable('botkeeping_orders') &&
-            Schema::hasTable('botkeeping_order_items') &&
-            Schema::hasColumn('botkeeping_orders', 'order_source');
+        $tablesReady = $this->orderHistorySchemaReady();
         $pendingOrders = null;
         $ongoingOrders = null;
         $completedOrders = null;
         $itemsByOrder = array();
+        $ordersLoadError = false;
 
         if ($tablesReady) {
-            $pendingOrders = DB::table('botkeeping_orders')
-                ->where('status', 'submitted')
-                ->orderBy('ordered_at', 'desc')
-                ->orderBy('order_number', 'desc')
-                ->paginate(25, ['*'], 'pendingPage');
+            try {
+                $pendingOrders = DB::table('botkeeping_orders')
+                    ->where('status', 'submitted')
+                    ->orderBy('ordered_at', 'desc')
+                    ->orderBy('order_number', 'desc')
+                    ->paginate(25, ['*'], 'pendingPage');
 
-            $ongoingOrders = DB::table('botkeeping_orders')
-                ->whereIn('status', $this->ongoingStatuses)
-                ->orderBy('ordered_at', 'desc')
-                ->orderBy('order_number', 'desc')
-                ->paginate(25, ['*'], 'ongoingPage');
+                $ongoingOrders = DB::table('botkeeping_orders')
+                    ->whereIn('status', $this->ongoingStatuses)
+                    ->orderBy('ordered_at', 'desc')
+                    ->orderBy('order_number', 'desc')
+                    ->paginate(25, ['*'], 'ongoingPage');
 
-            $completedOrders = DB::table('botkeeping_orders')
-                ->whereIn('status', $this->completedStatuses)
-                ->orderBy('ordered_at', 'desc')
-                ->orderBy('order_number', 'desc')
-                ->paginate(25, ['*'], 'completedPage');
+                $completedOrders = DB::table('botkeeping_orders')
+                    ->whereIn('status', $this->completedStatuses)
+                    ->orderBy('ordered_at', 'desc')
+                    ->orderBy('order_number', 'desc')
+                    ->paginate(25, ['*'], 'completedPage');
 
-            $orderIds = array();
-            foreach ([$pendingOrders, $ongoingOrders, $completedOrders] as $orders) {
-                foreach ($orders as $order) {
-                    $orderIds[] = $order->firestore_order_id;
-                }
-            }
-
-            if (!empty($orderIds)) {
-                $items = DB::table('botkeeping_order_items')
-                    ->whereIn('firestore_order_id', $orderIds)
-                    ->orderBy('id', 'asc')
-                    ->get();
-
-                foreach ($items as $item) {
-                    if (!isset($itemsByOrder[$item->firestore_order_id])) {
-                        $itemsByOrder[$item->firestore_order_id] = array();
+                $orderIds = array();
+                foreach ([$pendingOrders, $ongoingOrders, $completedOrders] as $orders) {
+                    foreach ($orders as $order) {
+                        $this->normalizeOrderHistoryRecord($order);
+                        $orderIds[] = $order->firestore_order_id;
                     }
-                    $itemsByOrder[$item->firestore_order_id][] = $item;
                 }
+
+                if (!empty($orderIds)) {
+                    $itemsQuery = DB::table('botkeeping_order_items')
+                        ->whereIn('firestore_order_id', $orderIds);
+                    if (Schema::hasColumn('botkeeping_order_items', 'id')) {
+                        $itemsQuery->orderBy('id', 'asc');
+                    }
+                    $items = $itemsQuery->get();
+
+                    foreach ($items as $item) {
+                        $this->normalizeOrderHistoryItem($item);
+                        if (!isset($itemsByOrder[$item->firestore_order_id])) {
+                            $itemsByOrder[$item->firestore_order_id] = array();
+                        }
+                        $itemsByOrder[$item->firestore_order_id][] = $item;
+                    }
+                }
+            } catch (\Exception $error) {
+                Log::error('Bigbyte app order history could not load: ' . $error->getMessage());
+                $tablesReady = false;
+                $ordersLoadError = true;
             }
         }
 
@@ -85,15 +95,15 @@ class BigbyteAppController extends Controller
             'ongoingOrders',
             'completedOrders',
             'itemsByOrder',
-            'canDeleteCompletedOrders'
+            'canDeleteCompletedOrders',
+            'ordersLoadError'
         ));
     }
 
     public function showOrder($orderId)
     {
-        if (!Schema::hasTable('botkeeping_orders') ||
-            !Schema::hasTable('botkeeping_order_items')) {
-            abort(404);
+        if (!$this->orderHistorySchemaReady()) {
+            abort(503, 'The Botkeeping order tables are incomplete. Apply the order migrations and retry.');
         }
 
         $order = DB::table('botkeeping_orders')
@@ -102,13 +112,95 @@ class BigbyteAppController extends Controller
         if (!$order) {
             abort(404);
         }
+        $this->normalizeOrderHistoryRecord($order);
 
-        $items = DB::table('botkeeping_order_items')
-            ->where('firestore_order_id', $orderId)
-            ->orderBy('id', 'asc')
-            ->get();
+        $itemsQuery = DB::table('botkeeping_order_items')
+            ->where('firestore_order_id', $orderId);
+        if (Schema::hasColumn('botkeeping_order_items', 'id')) {
+            $itemsQuery->orderBy('id', 'asc');
+        }
+        $items = $itemsQuery->get();
+        foreach ($items as $item) {
+            $this->normalizeOrderHistoryItem($item);
+        }
 
         return view('bigbyte-app.order-show', compact('order', 'items'));
+    }
+
+    private function orderHistorySchemaReady()
+    {
+        if (!Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items')) {
+            return false;
+        }
+
+        $requiredColumns = [
+            'botkeeping_orders' => [
+                'firestore_order_id',
+                'status',
+                'ordered_at',
+                'order_number',
+            ],
+            'botkeeping_order_items' => ['firestore_order_id'],
+        ];
+        foreach ($requiredColumns as $table => $columns) {
+            foreach ($columns as $column) {
+                if (!Schema::hasColumn($table, $column)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function normalizeOrderHistoryRecord($order)
+    {
+        $defaults = [
+            'firestore_order_id' => '',
+            'order_number' => 0,
+            'customer_name' => 'Customer',
+            'customer_email' => '',
+            'customer_phone' => '',
+            'fulfillment' => '',
+            'payment_method' => '',
+            'delivery_address' => '',
+            'customer_note' => '',
+            'total' => 0,
+            'status' => 'unknown',
+            'ordered_at' => null,
+            'order_source' => 'online',
+            'delivery_fee_amount' => null,
+            'delivery_quote_url' => '',
+            'delivery_payment_proof_url' => '',
+            'payment_proof_url' => '',
+            'cancellation_note' => '',
+        ];
+        foreach ($defaults as $field => $default) {
+            if (!isset($order->{$field})) {
+                $order->{$field} = $default;
+            }
+        }
+
+        return $order;
+    }
+
+    private function normalizeOrderHistoryItem($item)
+    {
+        $defaults = [
+            'firestore_order_id' => '',
+            'product_name' => 'Item details unavailable',
+            'quantity' => 0,
+            'unit_price' => 0,
+            'line_total' => 0,
+        ];
+        foreach ($defaults as $field => $default) {
+            if (!isset($item->{$field})) {
+                $item->{$field} = $default;
+            }
+        }
+
+        return $item;
     }
 
     public function orderPhoto($orderId, $kind)
