@@ -12,6 +12,7 @@ use App\AllImages;
 use DateTime;
 use DB;
 use File;
+use Illuminate\Support\Facades\Schema;
 
 class ProductController extends Controller
 {
@@ -369,6 +370,13 @@ class ProductController extends Controller
      */
     public function destroy($id)
     {
+        if (Schema::hasTable('product_recommendations')) {
+            DB::table('product_recommendations')
+                ->where('product_id', $id)
+                ->orWhere('recommended_product_id', $id)
+                ->delete();
+        }
+
         Product::find($id)->delete();
 
         $images = AllImages::where('foreign_id', $id)

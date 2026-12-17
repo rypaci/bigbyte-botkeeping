@@ -338,9 +338,10 @@ missing table only fails on the pages that use it, while `GET /` stays 200. That
 2. Read that SQL. If it is right, run it again with **`pretend` unticked**.
 
 The `2026_12_18_110000_create_product_recommendations_table` migration reads the
-existing table, columns, indexes, and foreign keys directly from MySQL metadata. This
-keeps its pretend output accurate on Laravel 5.2, whose schema helpers return empty
-results during `--pretend`.
+existing table, columns, and indexes directly from MySQL metadata. This keeps its
+pretend output accurate on Laravel 5.2, whose schema helpers return empty results
+during `--pretend`. Recommendation product IDs are validated by the API rather than
+database foreign keys to the legacy `products` table.
 
 Every run snapshots the database to `storage/db-backups/pre-migrate-<timestamp>.sql` first
 and refuses to continue unless the dump completed. The last 10 are kept. `storage/` is
