@@ -58,11 +58,15 @@ class CreateProductRecommendationsTable extends Migration
         $uniqueIndexes = [];
 
         foreach ($indexes as $index) {
-            if ((int) $index->Non_unique !== 0) {
+            // PDO/MySQL can return result property names in lowercase even
+            // when SHOW INDEX uses mixed-case column labels.
+            $index = array_change_key_case((array) $index, CASE_LOWER);
+
+            if ((int) $index['non_unique'] !== 0) {
                 continue;
             }
 
-            $uniqueIndexes[$index->Key_name][(int) $index->Seq_in_index] = $index->Column_name;
+            $uniqueIndexes[$index['key_name']][(int) $index['seq_in_index']] = $index['column_name'];
         }
 
         foreach ($uniqueIndexes as $columns) {
@@ -91,8 +95,12 @@ class CreateProductRecommendationsTable extends Migration
         );
 
         foreach ($foreignKeys as $foreignKey) {
-            if ($foreignKey->REFERENCED_TABLE_NAME === 'products' &&
-                $foreignKey->REFERENCED_COLUMN_NAME === 'id') {
+            // Use normalized keys since PDO driver versions differ in how
+            // they preserve the casing of information_schema result labels.
+            $foreignKey = array_change_key_case((array) $foreignKey, CASE_LOWER);
+
+            if ($foreignKey['referenced_table_name'] === 'products' &&
+                $foreignKey['referenced_column_name'] === 'id') {
                 return;
             }
 
