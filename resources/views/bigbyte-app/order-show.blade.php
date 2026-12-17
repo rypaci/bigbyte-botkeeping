@@ -1,0 +1,157 @@
+@extends('layouts.adminlte')
+
+@section('body_classes')
+    @if(isset($view_name)){{ $view_name }}@endif
+@endsection
+
+@section('content')
+<div class="content-wrapper">
+    <section class="content-header">
+        <h1>Order #{{ $order->order_number }}</h1>
+        <p>Order details from the Bigbyte app.</p>
+    </section>
+
+    <section class="content">
+        <p>
+            <a class="btn btn-default" href="{{ url('bigbyte-app/order-history') }}">
+                <i class="fa fa-arrow-left"></i> Back to orders
+            </a>
+        </p>
+
+        <div class="box box-primary">
+            <div class="box-header with-border">
+                <h3 class="box-title">Order details</h3>
+            </div>
+            <div class="box-body">
+                <?php
+                    $status = strtolower($order->status);
+                    $isPickup = strtolower($order->fulfillment) === 'pickup';
+                    $paymentMethod = strtolower($order->payment_method ?: 'gcash');
+                    $isCashPickup = $isPickup && $paymentMethod === 'cash';
+                    $statusLabels = [
+                        'submitted' => 'Pending farm operator confirmation',
+                        'approved' => isset($order->order_source) && $order->order_source === 'walk_in'
+                            ? 'Payment proof needed'
+                            : 'Awaiting item photo',
+                        'item_photo_sent' => $isCashPickup ? 'Cash due at pickup' : 'Payment needed',
+                        'payment_submitted' => 'Payment submitted · awaiting confirmation',
+                        'payment_received' => 'Payment received',
+                        'delivery_fee_requested' => 'Delivery fee sent · payment needed',
+                        'delivery_payment_submitted' => 'Delivery payment submitted · awaiting confirmation',
+                        'delivery_payment_received' => 'Delivery payment received',
+                        'out_for_delivery' => $isPickup ? 'Ready for pickup' : 'Out for delivery',
+                        'delivered' => $isPickup ? 'Picked up' : 'Delivered',
+                        'rejected' => 'Rejected',
+                        'cancelled' => 'Cancelled',
+                    ];
+                    $statusClass = in_array($status, ['delivered', 'payment_received', 'delivery_payment_received'], true)
+                        ? 'success'
+                        : (in_array($status, ['rejected', 'cancelled'], true)
+                            ? 'danger'
+                            : (in_array($status, ['submitted', 'item_photo_sent', 'payment_submitted', 'delivery_fee_requested', 'delivery_payment_submitted'], true)
+                                ? 'warning'
+                                : 'primary'));
+                ?>
+
+                <div class="row">
+                    <div class="col-sm-6">
+                        <p><strong>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in customer' : 'Customer' }}:</strong> {{ $order->customer_name }}</p>
+                        <p><strong>Order source:</strong> {{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in sale' : 'App order' }}</p>
+                        <p><strong>Email:</strong> {{ $order->customer_email ?: 'No email provided' }}</p>
+                        <p><strong>Contact number:</strong> {{ $order->customer_phone ?: 'No contact number provided' }}</p>
+                        <p><strong>Fulfillment:</strong> {{ ucfirst($order->fulfillment) }}</p>
+                        <p><strong>Payment method:</strong> {{ $paymentMethod === 'cash' ? 'Cash on pickup' : 'GCash QR' }}</p>
+                        @if($order->delivery_fee_amount !== null)
+                            <p><strong>Maxim delivery fee:</strong> &#8369;{{ number_format($order->delivery_fee_amount, 2) }}</p>
+                            <p><strong>Delivery quote screenshot:</strong> {{ $order->delivery_quote_url ? 'Saved with order' : 'Not yet uploaded' }}</p>
+                            <p><strong>Delivery payment proof:</strong> {{ $order->delivery_payment_proof_url ? 'Submitted' : 'Not yet submitted' }}</p>
+                        @endif
+                        @if($isPickup)
+                            <p><strong>Pickup status:</strong> {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}</p>
+                        @elseif(!empty($order->delivery_address))
+                            <p><strong>Delivery address:</strong> {{ $order->delivery_address }}</p>
+                        @endif
+                    </div>
+                    <div class="col-sm-6">
+                        <p><strong>Status:</strong>
+                            <span class="label label-{{ $statusClass }}">
+                                {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}
+                            </span>
+                        </p>
+                        <p><strong>Ordered:</strong> {{ \Carbon\Carbon::parse($order->ordered_at, 'Asia/Manila')->format('M d, Y h:i A') }}</p>
+                        <p><strong>Total:</strong> &#8369;{{ number_format($order->total, 2) }}</p>
+                        @if(!empty($order->customer_note))
+                            <p><strong>Customer note:</strong> {{ $order->customer_note }}</p>
+                        @endif
+                        @if(!empty($order->cancellation_note))
+                            <p><strong>Cancellation note:</strong> {{ $order->cancellation_note }}</p>
+                        @endif
+                    </div>
+                </div>
+
+                @if(!empty($order->payment_proof_url))
+                    <h4>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in payment proof' : 'Customer payment proof' }}</h4>
+                    <div style="max-width: 540px; margin-bottom: 20px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px;">
+                        <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/payment') }}"
+                             alt="Payment proof"
+                             style="display: block; max-width: 100%; max-height: 420px; margin: 0 auto; object-fit: contain;">
+                    </div>
+                @endif
+                @if(!empty($order->delivery_quote_url))
+                    <h4>Maxim delivery fee screenshot</h4>
+                    <div style="max-width: 540px; margin-bottom: 20px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px;">
+                        <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_quote') }}"
+                             alt="Maxim delivery fee screenshot"
+                             style="display: block; max-width: 100%; max-height: 420px; margin: 0 auto; object-fit: contain;">
+                    </div>
+                @endif
+                @if(!empty($order->delivery_payment_proof_url))
+                    <h4>Customer delivery payment proof</h4>
+                    <div style="max-width: 540px; margin-bottom: 20px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px;">
+                        <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_payment') }}"
+                             alt="Customer delivery payment proof"
+                             style="display: block; max-width: 100%; max-height: 420px; margin: 0 auto; object-fit: contain;">
+                    </div>
+                @endif
+
+                <h4>Items</h4>
+                <div class="table-responsive">
+                    <table class="table table-bordered table-striped">
+                        <thead>
+                            <tr>
+                                <th>Product</th>
+                                <th class="text-right">Quantity</th>
+                                <th class="text-right">Unit price</th>
+                                <th class="text-right">Line total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse($items as $item)
+                                <tr>
+                                    <td>{{ $item->product_name }}</td>
+                                    <td class="text-right">{{ number_format($item->quantity) }}</td>
+                                    <td class="text-right">&#8369;{{ number_format($item->unit_price, 2) }}</td>
+                                    <td class="text-right">&#8369;{{ number_format($item->line_total, 2) }}</td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="4" class="text-muted">No item details are available.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+
+                @if(in_array($status, ['submitted', 'approved', 'item_photo_sent', 'payment_submitted', 'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted', 'delivery_payment_received', 'out_for_delivery'], true))
+                    <form method="POST"
+                          action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/cancel') }}"
+                          onsubmit="return confirm('Cancel order #{{ $order->order_number }}?');">
+                        {{ csrf_field() }}
+                        <button type="submit" class="btn btn-danger">
+                            <i class="fa fa-times"></i> Cancel order
+                        </button>
+                    </form>
+                @endif
+            </div>
+        </div>
+    </section>
+</div>
+@endsection

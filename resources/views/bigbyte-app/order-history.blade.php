@@ -8,10 +8,16 @@
 <div class="content-wrapper">
     <section class="content-header">
         <h1>Orders</h1>
-        <p>Customer and subscriber orders received from the Bigbyte app.</p>
+        <p>Customer and subscriber app orders plus walk-in sales recorded by farm operators.</p>
     </section>
 
     <section class="content">
+        @if(session('success'))
+            <div class="alert alert-success">{{ session('success') }}</div>
+        @endif
+        @if(session('error'))
+            <div class="alert alert-danger">{{ session('error') }}</div>
+        @endif
         @if(!$tablesReady)
             <div class="alert alert-warning">
                 The Bigbyte app order tables are not available yet. Run the Botkeeping order-table migration to enable these orders.
@@ -19,18 +25,36 @@
         @else
             <div class="box box-primary">
                 <div class="box-header with-border">
-                    <h3 class="box-title">Outgoing Orders</h3>
-                    <span class="label label-primary">{{ number_format($outgoingOrders->total()) }}</span>
+                    <h3 class="box-title">Pending Orders</h3>
+                    <span class="label label-warning">{{ number_format($pendingOrders->total()) }}</span>
                 </div>
                 <div class="box-body">
-                    @if($outgoingOrders->count() === 0)
+                    @if($pendingOrders->count() === 0)
                         <div class="text-center" style="padding: 32px 15px;">
-                            <i class="fa fa-truck" style="font-size: 34px; color: #9aa4af;"></i>
-                            <h4>No outgoing orders</h4>
-                            <p class="text-muted">New app orders will appear here until delivery is confirmed.</p>
+                            <i class="fa fa-clock-o" style="font-size: 34px; color: #9aa4af;"></i>
+                            <h4>No pending orders</h4>
+                            <p class="text-muted">New app orders awaiting farm-operator confirmation will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $outgoingOrders])
+                        @include('bigbyte-app._orders-table', ['orders' => $pendingOrders, 'showCancel' => true])
+                    @endif
+                </div>
+            </div>
+
+            <div class="box box-primary">
+                <div class="box-header with-border">
+                    <h3 class="box-title">Ongoing Orders</h3>
+                    <span class="label label-primary">{{ number_format($ongoingOrders->total()) }}</span>
+                </div>
+                <div class="box-body">
+                    @if($ongoingOrders->count() === 0)
+                        <div class="text-center" style="padding: 32px 15px;">
+                            <i class="fa fa-refresh" style="font-size: 34px; color: #9aa4af;"></i>
+                            <h4>No ongoing orders</h4>
+                            <p class="text-muted">Orders being processed by the farm operator will appear here.</p>
+                        </div>
+                    @else
+                        @include('bigbyte-app._orders-table', ['orders' => $ongoingOrders, 'showCancel' => true])
                     @endif
                 </div>
             </div>
@@ -44,11 +68,11 @@
                     @if($completedOrders->count() === 0)
                         <div class="text-center" style="padding: 32px 15px;">
                             <i class="fa fa-shopping-bag" style="font-size: 34px; color: #9aa4af;"></i>
-                            <h4>No completed app orders yet</h4>
-                            <p class="text-muted">Orders move here after a customer confirms receipt in the Bigbyte app.</p>
+                            <h4>No completed orders yet</h4>
+                            <p class="text-muted">Delivered, rejected, and cancelled orders will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $completedOrders])
+                        @include('bigbyte-app._orders-table', ['orders' => $completedOrders, 'showCancel' => false])
                     @endif
                 </div>
             </div>
