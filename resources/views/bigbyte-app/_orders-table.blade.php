@@ -17,7 +17,9 @@
                 <?php
                     $status = strtolower($order->status);
                     $isPickup = strtolower($order->fulfillment) === 'pickup';
-                    $paymentMethod = strtolower($order->payment_method ?: 'gcash');
+                    $paymentMethod = isset($order->payment_method) && $order->payment_method !== ''
+                        ? strtolower($order->payment_method)
+                        : '';
                     $isCashPickup = $isPickup && $paymentMethod === 'cash';
                     $statusLabels = [
                         'submitted' => 'Pending farm operator confirmation',
@@ -57,7 +59,7 @@
                         </span><br>
                         <small class="text-muted">
                             {{ $order->customer_email ?: 'No email provided' }}<br>
-                            {{ $order->customer_phone ?: 'No contact number provided' }}
+                            {{ isset($order->customer_phone) && $order->customer_phone !== '' ? $order->customer_phone : 'No contact number provided' }}
                         </small>
                     </td>
                     <td>
@@ -76,8 +78,8 @@
                     </td>
                     <td>{{ ucfirst($order->fulfillment) }}</td>
                     <td>
-                        {{ $paymentMethod === 'cash' ? 'Cash on pickup' : 'GCash QR' }}
-                        @if($order->delivery_fee_amount !== null)
+                        {{ $paymentMethod === 'cash' ? 'Cash on pickup' : ($paymentMethod === 'gcash' ? 'GCash QR' : 'Payment method not recorded') }}
+                        @if(isset($order->delivery_fee_amount) && $order->delivery_fee_amount !== null)
                             <br><small class="text-muted">Delivery: &#8369;{{ number_format($order->delivery_fee_amount, 2) }}</small>
                         @endif
                     </td>
