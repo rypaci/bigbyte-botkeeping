@@ -67,7 +67,7 @@ Route::options('api/v1/orders', function () {
         ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 });
 Route::get('api/v1/orders', 'Api\\InventoryApiController@listOrders')
-    ->middleware('throttle:60,1');
+    ->middleware('throttle:180,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
     ->middleware('throttle:30,1');
 Route::post('api/v1/orders/{orderId}/status', 'Api\\InventoryApiController@syncOrderStatus')
@@ -232,6 +232,12 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('report', 'ReportController@index2');
     Route::get('report-old', 'ReportController@index');
     Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
+    Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
+        ->where('orderId', '[A-Za-z0-9_-]{1,64}');
+    Route::get('bigbyte-app/order-history/{orderId}/photo/{kind}', 'BigbyteAppController@orderPhoto')
+        ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'delivery_quote|delivery_payment']);
+    Route::post('bigbyte-app/order-history/{orderId}/cancel', 'BigbyteAppController@cancelOrder')
+        ->where('orderId', '[A-Za-z0-9_-]{1,64}');
 
     Route::resource('service-list', 'ServiceCRUDController');
 

@@ -21,7 +21,13 @@ class InventoryApiController extends Controller
      */
     public function index(Request $request)
     {
-        $auth = $this->firebaseAdmin($request, ['admin', 'customer', 'subscriber']);
+        $auth = $this->firebaseAdmin($request, [
+            'admin',
+            'customer',
+            'subscriber',
+            'farm_operator',
+            'branch_manager',
+        ]);
 
         if ($auth['status'] === 401) {
             return $this->json([
@@ -70,6 +76,16 @@ class InventoryApiController extends Controller
         $productIds = array_map(function ($product) {
             return $product->id;
         }, $products);
+        $recommendationsByProduct = [];
+        if (Schema::hasTable('product_recommendations') && !empty($productIds)) {
+            $recommendationRows = DB::table('product_recommendations')
+                ->whereIn('product_id', $productIds)
+                ->get(['product_id', 'recommended_product_id']);
+            foreach ($recommendationRows as $recommendation) {
+                $recommendationsByProduct[$recommendation->product_id][] =
+                    (int) $recommendation->recommended_product_id;
+            }
+        }
         $imageUrls = AllImages::where('keys', 'prod_img')
             ->whereIn('foreign_id', $productIds)
             ->orderBy('id', 'ASC')
@@ -111,6 +127,9 @@ class InventoryApiController extends Controller
                 'sku' => (string) $product->sku,
                 'status' => $product->inventory_status,
                 'image_url' => $imageUrls->get($product->id),
+                'recommendation_ids' => isset($recommendationsByProduct[$product->id])
+                    ? $recommendationsByProduct[$product->id]
+                    : [],
             ];
 
             $totals['cost_price'] += $cost;
@@ -119,9 +138,23 @@ class InventoryApiController extends Controller
             $totals['total_profit'] += $sold * $unitProfit;
         }
 
+        $responseTotals = $totals;
+        if ($auth['role'] === 'farm_operator') {
+            $responseTotals = [
+                'cost_price' => 0,
+                'selling_price' => 0,
+                'profit' => 0,
+                'total_profit' => 0,
+            ];
+            foreach ($data as &$productRow) {
+                unset($productRow['cost_price'], $productRow['profit'], $productRow['total_profit']);
+            }
+            unset($productRow);
+        }
+
         return $this->json([
             'data' => $data,
-            'totals' => $totals,
+            'totals' => $responseTotals,
             'vendors' => $this->vendorOptions(),
         ]);
     }
@@ -136,6 +169,12 @@ class InventoryApiController extends Controller
         if (!$product) {
             return $this->json(['message' => 'Product not found.'], 404);
         }
+        if ($request->has('recommended_product_ids') &&
+            !Schema::hasTable('product_recommendations')) {
+            return $this->json([
+                'message' => 'Product recommendations are not configured yet. Run the Botkeeping database migrations.',
+            ], 409);
+        }
 
         $validator = Validator::make($request->all(), [
             'name' => 'required|max:255',
@@ -145,6 +184,8 @@ class InventoryApiController extends Controller
             'stock_threshold' => 'required|integer|min:0',
             'sku' => 'max:255',
             'status' => 'required|in:Active,Inactive',
+            'recommended_product_ids' => 'array',
+            'recommended_product_ids.*' => 'integer|exists:products,id',
         ]);
 
         if ($validator->fails()) {
@@ -154,14 +195,57 @@ class InventoryApiController extends Controller
             ], 422);
         }
 
-        $product->name = trim($request->input('name'));
-        $product->vendor_id = $request->input('vendor_id');
-        $product->cost_price = $request->input('cost_price');
-        $product->price = $request->input('selling_price');
-        $product->stock_threshold = $request->input('stock_threshold');
-        $product->sr_priority = $request->input('sku', '');
-        $product->inventory_status = $request->input('status');
-        $product->save();
+        $activeRecommendationIds = null;
+        if ($request->has('recommended_product_ids')) {
+            $recommendationIds = array_values(array_unique(array_map(
+                'intval',
+                $request->input('recommended_product_ids', [])
+            )));
+            $activeRecommendationIds = empty($recommendationIds)
+                ? []
+                : array_values(array_map(
+                    'intval',
+                    DB::table('products')
+                        ->whereIn('id', $recommendationIds)
+                        ->where('inventory_status', 'Active')
+                        ->where('id', '!=', $id)
+                        ->pluck('id')
+                ));
+            if (count($activeRecommendationIds) !== count($recommendationIds)) {
+                return $this->json([
+                    'message' => 'Recommendations must be different active products.',
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use (
+            $product,
+            $request,
+            $id,
+            $activeRecommendationIds
+        ) {
+            $product->name = trim($request->input('name'));
+            $product->vendor_id = $request->input('vendor_id');
+            $product->cost_price = $request->input('cost_price');
+            $product->price = $request->input('selling_price');
+            $product->stock_threshold = $request->input('stock_threshold');
+            $product->sr_priority = $request->input('sku', '');
+            $product->inventory_status = $request->input('status');
+            $product->save();
+
+            if ($activeRecommendationIds !== null) {
+                DB::table('product_recommendations')->where('product_id', $id)->delete();
+                $now = date('Y-m-d H:i:s');
+                foreach ($activeRecommendationIds as $recommendationId) {
+                    DB::table('product_recommendations')->insert([
+                        'product_id' => $id,
+                        'recommended_product_id' => $recommendationId,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+        });
 
         return $this->json(['message' => 'Product updated in Botkeeping.']);
     }
@@ -232,13 +316,14 @@ class InventoryApiController extends Controller
     {
         if (!Schema::hasTable('botkeeping_orders') ||
             !Schema::hasTable('botkeeping_order_items') ||
-            !Schema::hasTable('botkeeping_order_daily_sequences')) {
+            !Schema::hasTable('botkeeping_order_daily_sequences') ||
+            !Schema::hasColumn('botkeeping_orders', 'order_source')) {
             return $this->json([
-                'message' => 'Botkeeping order tables are missing. Run php artisan migrate in Botkeeping.',
+                'message' => 'Botkeeping order tables are missing or outdated. Run php artisan migrate in Botkeeping.',
             ], 409);
         }
 
-        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
+        $auth = $this->firebaseAdmin($request, ['admin', 'customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json([
@@ -253,7 +338,11 @@ class InventoryApiController extends Controller
             'firestore_order_id' => 'required|string|max:64|regex:/^[A-Za-z0-9_-]+$/',
             'customer_uid' => 'required|string|max:128',
             'customer_name' => 'required|string|max:255',
-            'customer_email' => 'string|max:255',
+            // This Laravel version skips non-implicit rules for empty values;
+            // avoid the newer `nullable` rule, which it does not implement.
+            'customer_email' => 'email|max:255',
+            'customer_phone' => 'required|string|max:32',
+            'payment_method' => 'required|in:cash,gcash',
             'items' => 'required|array|min:1',
             'items.*.productId' => 'required|integer|min:1',
             'items.*.name' => 'required|string|max:255',
@@ -273,6 +362,19 @@ class InventoryApiController extends Controller
         }
         if ((string) $request->input('customer_uid') !== (string) $auth['uid']) {
             return $this->json(['message' => 'The signed-in account does not match this order.'], 403);
+        }
+        // In local development Firebase role lookup is intentionally skipped,
+        // so use the POS's explicit walk-in flag there. On hosted requests,
+        // only a verified farm_operator account can create walk-in orders.
+        $isWalkIn = $request->input('order_source') === 'walk_in' &&
+            ($auth['role'] === 'farm_operator' || !empty($auth['local_dev']));
+        $orderSource = $isWalkIn ? 'walk_in' : 'online';
+        if ($orderSource === 'walk_in' && $request->input('fulfillment') !== 'pickup') {
+            return $this->json(['message' => 'Walk-in orders must be recorded as pickup orders.'], 422);
+        }
+        if ($request->input('fulfillment') === 'delivery' &&
+            $request->input('payment_method') !== 'gcash') {
+            return $this->json(['message' => 'Delivery orders must use GCash payment.'], 422);
         }
 
         $items = $request->input('items');
@@ -295,7 +397,8 @@ class InventoryApiController extends Controller
                 $items,
                 $orderDate,
                 $orderedAt,
-                $timestamp
+                $timestamp,
+                $orderSource
             ) {
                 DB::statement(
                     'INSERT IGNORE INTO botkeeping_order_daily_sequences '
@@ -331,13 +434,16 @@ class InventoryApiController extends Controller
                     'order_date' => $orderDate,
                     'order_number' => $orderNumber,
                     'customer_uid' => $request->input('customer_uid'),
+                    'order_source' => $orderSource,
                     'customer_name' => $request->input('customer_name'),
                     'customer_email' => $request->input('customer_email'),
+                    'customer_phone' => $request->input('customer_phone'),
+                    'payment_method' => $request->input('payment_method'),
                     'fulfillment' => $request->input('fulfillment'),
                     'delivery_address' => $request->input('delivery_address'),
                     'customer_note' => $request->input('customer_note'),
                     'total' => round((float) $request->input('total'), 2),
-                    'status' => 'submitted',
+                    'status' => $orderSource === 'walk_in' ? 'approved' : 'submitted',
                     'ordered_at' => $orderedAt,
                     'created_at' => $timestamp,
                     'updated_at' => $timestamp,
@@ -386,7 +492,13 @@ class InventoryApiController extends Controller
             return $this->json(['message' => 'The Botkeeping app order migration has not been applied yet.'], 409);
         }
 
-        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator', 'branch_manager']);
+        $auth = $this->firebaseAdmin($request, [
+            'admin',
+            'customer',
+            'subscriber',
+            'farm_operator',
+            'branch_manager',
+        ]);
         if ($auth['status'] !== 200 || empty($auth['uid'])) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Sign in to view orders.'], $status);
@@ -395,10 +507,16 @@ class InventoryApiController extends Controller
         $query = DB::table('botkeeping_orders');
         if (in_array($auth['role'], ['customer', 'subscriber'], true)) {
             $query->where('customer_uid', $auth['uid']);
+        } elseif ($auth['role'] === 'farm_operator') {
+            if ($request->query('scope') === 'mine') {
+                $query->where('customer_uid', $auth['uid']);
+            }
         } elseif ($auth['role'] === 'branch_manager') {
             $query->whereIn('status', [
                 'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
-                'payment_received', 'out_for_delivery',
+                'payment_received', 'delivery_fee_requested',
+                'delivery_payment_submitted', 'delivery_payment_received',
+                'out_for_delivery',
             ]);
         }
 
@@ -419,9 +537,12 @@ class InventoryApiController extends Controller
             $orderItems = isset($items[$order->firestore_order_id]) ? $items[$order->firestore_order_id] : collect();
             $data[] = [
                 'id' => $order->firestore_order_id,
+                'orderSource' => isset($order->order_source) ? $order->order_source : 'online',
                 'customerUid' => $order->customer_uid,
                 'customerName' => $order->customer_name,
                 'customerEmail' => $order->customer_email,
+                'customerPhone' => $order->customer_phone,
+                'paymentMethod' => $order->payment_method,
                 'items' => $orderItems->map(function ($item) {
                     return [
                         'productId' => (int) $item->product_id,
@@ -445,6 +566,11 @@ class InventoryApiController extends Controller
                 'operatorNote' => isset($order->operator_note) ? $order->operator_note : '',
                 'itemPhotoUrl' => isset($order->item_photo_url) ? $order->item_photo_url : '',
                 'paymentProofUrl' => isset($order->payment_proof_url) ? $order->payment_proof_url : '',
+                'deliveryFeeAmount' => isset($order->delivery_fee_amount) ? (float) $order->delivery_fee_amount : null,
+                'deliveryQuoteUrl' => isset($order->delivery_quote_url) ? $order->delivery_quote_url : '',
+                'deliveryPaymentProofUrl' => isset($order->delivery_payment_proof_url) ? $order->delivery_payment_proof_url : '',
+                'deliveryPaymentSubmittedAt' => isset($order->delivery_payment_submitted_at) ? $order->delivery_payment_submitted_at : null,
+                'deliveryPaymentReceivedAt' => isset($order->delivery_payment_received_at) ? $order->delivery_payment_received_at : null,
                 'paymentSubmittedAt' => isset($order->payment_submitted_at) ? $order->payment_submitted_at : null,
                 'paymentReceivedAt' => isset($order->payment_received_at) ? $order->payment_received_at : null,
                 'outForDeliveryAt' => isset($order->out_for_delivery_at) ? $order->out_for_delivery_at : null,
@@ -474,6 +600,9 @@ class InventoryApiController extends Controller
             'item_photo_sent',
             'payment_submitted',
             'payment_received',
+            'delivery_fee_requested',
+            'delivery_payment_submitted',
+            'delivery_payment_received',
             'out_for_delivery',
             'cancelled',
         ];
@@ -506,9 +635,9 @@ class InventoryApiController extends Controller
         $orderStatus = $request->input('status');
         $role = isset($auth['role']) ? $auth['role'] : '';
         $roleCanSetStatus = [
-            'customer' => ['payment_submitted'],
-            'subscriber' => ['payment_submitted'],
-            'farm_operator' => ['approved', 'rejected', 'item_photo_sent', 'payment_received', 'out_for_delivery'],
+            'customer' => ['payment_submitted', 'delivery_payment_submitted'],
+            'subscriber' => ['payment_submitted', 'delivery_payment_submitted'],
+            'farm_operator' => ['payment_submitted', 'delivery_payment_submitted', 'approved', 'rejected', 'item_photo_sent', 'payment_received', 'delivery_fee_requested', 'delivery_payment_received', 'out_for_delivery'],
             'branch_manager' => ['cancelled'],
         ];
         if (empty($auth['local_dev']) && (!isset($roleCanSetStatus[$role]) ||
@@ -523,9 +652,62 @@ class InventoryApiController extends Controller
                 'message' => 'This order is not in Botkeeping yet. Retry order sync before changing its status.',
             ], 404);
         }
-        if (in_array($role, ['customer', 'subscriber'], true) &&
-            (string) $order->customer_uid !== (string) $auth['uid']) {
+        $isOrderOwner = (string) $order->customer_uid === (string) $auth['uid'];
+        $isBuyerStatus = in_array($orderStatus, ['payment_submitted', 'delivery_payment_submitted'], true);
+        if ((in_array($role, ['customer', 'subscriber'], true) ||
+                ($role === 'farm_operator' && $isBuyerStatus)) && !$isOrderOwner) {
             return $this->json(['message' => 'This order belongs to another customer.'], 403);
+        }
+        if (strtolower((string) $order->payment_method) === 'cash' &&
+            in_array($orderStatus, ['payment_submitted', 'payment_received'], true) &&
+            (!isset($order->order_source) || $order->order_source !== 'walk_in')) {
+            return $this->json(['message' => 'Cash on pickup orders skip GCash payment confirmation.'], 422);
+        }
+        if ($orderStatus === 'payment_received' &&
+            isset($order->order_source) && $order->order_source === 'walk_in' &&
+            empty($order->payment_proof_url)) {
+            return $this->json(['message' => 'Add the walk-in payment proof before confirming payment.'], 409);
+        }
+        if (in_array($orderStatus, [
+            'delivery_fee_requested', 'delivery_payment_submitted',
+            'delivery_payment_received',
+        ], true) && strtolower((string) $order->fulfillment) !== 'delivery') {
+            return $this->json(['message' => 'Delivery-fee payment steps are only valid for delivery orders.'], 422);
+        }
+        if (empty($auth['local_dev'])) {
+            if ($orderStatus === 'delivery_fee_requested' && $order->status !== 'payment_received') {
+                return $this->json(['message' => 'Confirm the item payment before requesting the delivery fee.'], 409);
+            }
+            if ($orderStatus === 'delivery_fee_requested' && empty($order->delivery_quote_url)) {
+                return $this->json(['message' => 'Upload the Maxim delivery quote screenshot before requesting payment.'], 409);
+            }
+            if ($orderStatus === 'delivery_payment_submitted' && $order->status !== 'delivery_fee_requested') {
+                return $this->json(['message' => 'The delivery fee is not awaiting payment.'], 409);
+            }
+            if ($orderStatus === 'delivery_payment_submitted' && empty($order->delivery_payment_proof_url)) {
+                return $this->json(['message' => 'Upload the delivery payment proof before submitting it.'], 409);
+            }
+            if ($orderStatus === 'delivery_payment_received' && $order->status !== 'delivery_payment_submitted') {
+                return $this->json(['message' => 'The delivery payment proof has not been submitted.'], 409);
+            }
+            if ($orderStatus === 'out_for_delivery') {
+                $isWalkIn = isset($order->order_source) && $order->order_source === 'walk_in';
+                $isCashPickup = $order->fulfillment === 'pickup' && $order->payment_method === 'cash';
+                $readyStatus = $order->fulfillment === 'delivery'
+                    ? 'delivery_payment_received'
+                    : ($isCashPickup && !$isWalkIn ? 'item_photo_sent' : 'payment_received');
+                if ($order->status !== $readyStatus) {
+                    return $this->json(['message' => 'Complete the required payment steps before marking this order ready.'], 409);
+                }
+            }
+        }
+        if ($orderStatus === 'delivery_fee_requested') {
+            $feeValidator = Validator::make($request->all(), [
+                'delivery_fee_amount' => 'required|numeric|min:0',
+            ]);
+            if ($feeValidator->fails()) {
+                return $this->json(['message' => 'Enter a valid Maxim delivery fee amount.'], 422);
+            }
         }
 
         $updates = ['status' => $orderStatus, 'updated_at' => date('Y-m-d H:i:s')];
@@ -533,6 +715,9 @@ class InventoryApiController extends Controller
         if ($request->has('operator_note')) $updates['operator_note'] = trim((string) $request->input('operator_note'));
         if ($orderStatus === 'payment_submitted') $updates['payment_submitted_at'] = date('Y-m-d H:i:s');
         if ($orderStatus === 'payment_received') $updates['payment_received_at'] = date('Y-m-d H:i:s');
+        if ($orderStatus === 'delivery_fee_requested') $updates['delivery_fee_amount'] = round((float) $request->input('delivery_fee_amount'), 2);
+        if ($orderStatus === 'delivery_payment_submitted') $updates['delivery_payment_submitted_at'] = date('Y-m-d H:i:s');
+        if ($orderStatus === 'delivery_payment_received') $updates['delivery_payment_received_at'] = date('Y-m-d H:i:s');
         if ($orderStatus === 'out_for_delivery') $updates['out_for_delivery_at'] = date('Y-m-d H:i:s');
         if ($orderStatus === 'cancelled') {
             $updates['cancelled_at'] = date('Y-m-d H:i:s');
@@ -554,14 +739,15 @@ class InventoryApiController extends Controller
             ], 409);
         }
 
-        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
+        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
         if ($auth['status'] !== 200 || empty($auth['uid'])) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Sign in again to confirm delivery.'], $status);
         }
 
         $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->first();
-        if (!$order || (string) $order->customer_uid !== (string) $auth['uid']) {
+        if (!$order || (empty($auth['local_dev']) &&
+            (string) $order->customer_uid !== (string) $auth['uid'])) {
             return $this->json(['message' => 'This order is not available to this account.'], 404);
         }
         if (!in_array($order->status, ['out_for_delivery', 'delivered'], true)) {
@@ -620,8 +806,8 @@ class InventoryApiController extends Controller
     public function uploadOrderPhoto(Request $request, $orderId)
     {
         $kind = $request->input('kind');
-        if (!in_array($kind, ['item', 'payment'], true)) {
-            return $this->json(['message' => 'Photo type must be item or payment.'], 422);
+        if (!in_array($kind, ['item', 'payment', 'delivery_quote', 'delivery_payment'], true)) {
+            return $this->json(['message' => 'Choose a valid order photo type.'], 422);
         }
 
         $auth = $this->firebaseAdmin($request, ['customer', 'subscriber', 'farm_operator']);
@@ -638,21 +824,35 @@ class InventoryApiController extends Controller
         if (!$order) {
             return $this->json(['message' => 'Order not found in Botkeeping.'], 404);
         }
-        $isCustomer = in_array($auth['role'], ['customer', 'subscriber'], true) &&
-            (string) $order->customer_uid === (string) $uid;
+        $isOrderOwner = (string) $order->customer_uid === (string) $uid;
+        $isCustomer = in_array($auth['role'], ['customer', 'subscriber', 'farm_operator'], true) && $isOrderOwner;
         $canUpload = !empty($auth['local_dev']) || ($kind === 'item'
             ? ($auth['role'] === 'farm_operator' && $order->status === 'approved')
-            : ($isCustomer && $order->status === 'item_photo_sent'));
+            : ($kind === 'payment'
+                ? ($isCustomer && (
+                    $order->status === 'item_photo_sent' ||
+                    (isset($order->order_source) && $order->order_source === 'walk_in' &&
+                        $auth['role'] === 'farm_operator' && $order->status === 'approved')
+                ))
+                : ($kind === 'delivery_quote'
+                    ? ($auth['role'] === 'farm_operator' && $order->fulfillment === 'delivery' && $order->status === 'payment_received')
+                    : ($isCustomer && $order->fulfillment === 'delivery' && $order->status === 'delivery_fee_requested'))));
         if (!$canUpload) {
             return $this->json(['message' => 'This order is not accepting that photo from your account yet.'], 403);
         }
 
+        $photoRules = ['required', 'file'];
+        if (in_array($kind, ['payment', 'delivery_payment'], true)) {
+            $photoRules[] = 'max:2048';
+        }
         $validator = Validator::make($request->all(), [
-            'photo' => 'required|file|max:8192',
+            'photo' => $photoRules,
         ]);
         if ($validator->fails()) {
             return $this->json([
-                'message' => 'Choose an image under 8 MB.',
+                'message' => in_array($kind, ['payment', 'delivery_payment'], true)
+                    ? 'Payment proof must be 2 MB or smaller.'
+                    : 'Choose a supported image file.',
                 'errors' => $validator->errors(),
             ], 422);
         }
@@ -686,8 +886,14 @@ class InventoryApiController extends Controller
         $photo->move($directory, $fileName);
 
         $photoUrl = url('api/v1/orders/' . rawurlencode($orderId) . '/photo/' . rawurlencode($fileName));
+        $photoColumn = [
+            'item' => 'item_photo_url',
+            'payment' => 'payment_proof_url',
+            'delivery_quote' => 'delivery_quote_url',
+            'delivery_payment' => 'delivery_payment_proof_url',
+        ][$kind];
         DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
-            ($kind === 'item' ? 'item_photo_url' : 'payment_proof_url') => $photoUrl,
+            $photoColumn => $photoUrl,
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
 
@@ -699,7 +905,7 @@ class InventoryApiController extends Controller
 
     public function showOrderPhoto(Request $request, $orderId, $fileName)
     {
-        if (!preg_match('/^(item|payment)_[a-f0-9]{24}\.[a-z0-9]{1,10}$/', $fileName)) {
+        if (!preg_match('/^(item|payment|delivery_quote|delivery_payment)_[a-f0-9]{24}\.[a-z0-9]{1,10}$/', $fileName)) {
             return $this->json(['message' => 'Order photo not found.'], 404);
         }
 
@@ -717,9 +923,21 @@ class InventoryApiController extends Controller
         if (!$order) {
             return $this->json(['message' => 'Order not found in Botkeeping.'], 404);
         }
-        $photoUrl = strpos($fileName, 'item_') === 0 ? $order->item_photo_url : $order->payment_proof_url;
+        if (strpos($fileName, 'item_') === 0) {
+            $photoUrl = $order->item_photo_url;
+        } elseif (strpos($fileName, 'payment_') === 0) {
+            $photoUrl = $order->payment_proof_url;
+        } elseif (strpos($fileName, 'delivery_quote_') === 0) {
+            $photoUrl = $order->delivery_quote_url;
+        } else {
+            $photoUrl = $order->delivery_payment_proof_url;
+        }
         $isOwner = (string) $uid === (string) $order->customer_uid;
-        $isOperator = in_array($auth['role'], ['farm_operator', 'branch_manager'], true);
+        $isOperator = in_array(
+            $auth['role'],
+            ['admin', 'farm_operator', 'branch_manager'],
+            true
+        );
         if ((empty($auth['local_dev']) && !$isOwner && !$isOperator) ||
             basename((string) parse_url((string) $photoUrl, PHP_URL_PATH)) !== $fileName) {
             return $this->json(['message' => 'Your account cannot access this order photo.'], 403);
@@ -741,7 +959,7 @@ class InventoryApiController extends Controller
 
     private function authorizationFailure(Request $request)
     {
-        $auth = $this->firebaseAdmin($request);
+        $auth = $this->firebaseAdmin($request, ['admin', 'branch_manager']);
         if ($auth['status'] === 200) {
             return null;
         }
@@ -749,7 +967,7 @@ class InventoryApiController extends Controller
         $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
         $fallback = $status === 401
             ? 'Sign in again to update inventory.'
-            : ($status === 403 ? 'Administrator access is required.' : 'Could not verify the app account.');
+            : ($status === 403 ? 'Administrator or branch manager access is required.' : 'Could not verify the app account.');
 
         return $this->json([
             'message' => isset($auth['message']) ? $auth['message'] : $fallback,
