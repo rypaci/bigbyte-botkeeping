@@ -337,11 +337,10 @@ missing table only fails on the pages that use it, while `GET /` stays 200. That
    the SQL each pending migration would execute, and applies nothing.
 2. Read that SQL. If it is right, run it again with **`pretend` unticked**.
 
-For `2026_12_18_110000_create_product_recommendations_table`, Laravel 5.2's pretend
-mode cannot read schema metadata, so it may print `CREATE TABLE` even when the table
-already exists. After deploying the migration's adopt-existing-table fix, do not use
-that pretend output to decide whether to apply this migration; run it once with
-**pretend unticked** so the migration can inspect the live schema.
+The `2026_12_18_110000_create_product_recommendations_table` migration reads the
+existing table, columns, indexes, and foreign keys directly from MySQL metadata. This
+keeps its pretend output accurate on Laravel 5.2, whose schema helpers return empty
+results during `--pretend`.
 
 Every run snapshots the database to `storage/db-backups/pre-migrate-<timestamp>.sql` first
 and refuses to continue unless the dump completed. The last 10 are kept. `storage/` is

@@ -9,7 +9,7 @@ class CreateProductRecommendationsTable extends Migration
 {
     public function up()
     {
-        if (!Schema::hasTable('product_recommendations')) {
+        if (!$this->tableExists('product_recommendations')) {
             Schema::create('product_recommendations', function (Blueprint $table) {
                 $table->increments('id');
                 $table->unsignedInteger('product_id');
@@ -29,7 +29,7 @@ class CreateProductRecommendationsTable extends Migration
             'created_at',
             'updated_at',
         ] as $column) {
-            if (!Schema::hasColumn('product_recommendations', $column)) {
+            if (!$this->columnExists('product_recommendations', $column)) {
                 throw new \RuntimeException(
                     'Existing product_recommendations table is missing required column: ' . $column
                 );
@@ -47,6 +47,41 @@ class CreateProductRecommendationsTable extends Migration
         );
     }
 
+    /**
+     * Run read-only metadata queries through PDO directly. Laravel 5.2's
+     * migrate --pretend returns an empty result for every SELECT, which makes
+     * Schema::hasTable/hasColumn report false for real existing tables.
+     */
+    private function metadata($query, array $bindings = [])
+    {
+        $statement = DB::connection()->getPdo()->prepare($query);
+        $statement->execute($bindings);
+
+        return $statement->fetchAll(PDO::FETCH_OBJ);
+    }
+
+    private function tableExists($table)
+    {
+        $rows = $this->metadata(
+            'SELECT TABLE_NAME FROM information_schema.TABLES ' .
+            'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+            [$table]
+        );
+
+        return count($rows) > 0;
+    }
+
+    private function columnExists($table, $column)
+    {
+        $rows = $this->metadata(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS ' .
+            'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+            [$table, $column]
+        );
+
+        return count($rows) > 0;
+    }
+
     public function down()
     {
         Schema::dropIfExists('product_recommendations');
@@ -54,7 +89,7 @@ class CreateProductRecommendationsTable extends Migration
 
     private function ensureUniqueProductPair()
     {
-        $indexes = DB::select('SHOW INDEX FROM product_recommendations');
+        $indexes = $this->metadata('SHOW INDEX FROM product_recommendations');
         $uniqueIndexes = [];
 
         foreach ($indexes as $index) {
@@ -86,7 +121,7 @@ class CreateProductRecommendationsTable extends Migration
 
     private function ensureProductForeignKey($column, $constraintName)
     {
-        $foreignKeys = DB::select(
+        $foreignKeys = $this->metadata(
             'SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME ' .
             'FROM information_schema.KEY_COLUMN_USAGE ' .
             'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ' .
