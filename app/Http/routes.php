@@ -238,6 +238,8 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
         ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'delivery_quote|delivery_payment']);
     Route::post('bigbyte-app/order-history/{orderId}/cancel', 'BigbyteAppController@cancelOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
+    Route::post('bigbyte-app/order-history/{orderId}/delete', 'BigbyteAppController@deleteCompletedOrder')
+        ->where('orderId', '[A-Za-z0-9_-]{1,64}');
 
     Route::resource('service-list', 'ServiceCRUDController');
 

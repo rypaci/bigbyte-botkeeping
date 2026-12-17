@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use DB;
 use Auth;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 
 class BigbyteAppController extends Controller
@@ -28,6 +29,7 @@ class BigbyteAppController extends Controller
 
     public function orderHistory()
     {
+        $canDeleteCompletedOrders = Auth::user()->role === 'admin';
         $tablesReady = Schema::hasTable('botkeeping_orders') &&
             Schema::hasTable('botkeeping_order_items') &&
             Schema::hasColumn('botkeeping_orders', 'order_source');
@@ -82,7 +84,8 @@ class BigbyteAppController extends Controller
             'pendingOrders',
             'ongoingOrders',
             'completedOrders',
-            'itemsByOrder'
+            'itemsByOrder',
+            'canDeleteCompletedOrders'
         ));
     }
 
@@ -183,5 +186,60 @@ class BigbyteAppController extends Controller
 
         return redirect('bigbyte-app/order-history')
             ->with('success', 'Order #' . $order->order_number . ' was cancelled.');
+    }
+
+    public function deleteCompletedOrder($orderId)
+    {
+        if (Auth::user()->role !== 'admin') {
+            abort(403);
+        }
+
+        if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $orderId) ||
+            !Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items')) {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'The completed order could not be found.');
+        }
+
+        $order = DB::table('botkeeping_orders')
+            ->where('firestore_order_id', $orderId)
+            ->first();
+        if (!$order) {
+            abort(404);
+        }
+        if (!in_array($order->status, $this->completedStatuses, true)) {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'Only completed, rejected, or cancelled orders can be deleted.');
+        }
+
+        $orderNumber = $order->order_number;
+        try {
+            DB::transaction(function () use ($orderId) {
+                $lockedOrder = DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$lockedOrder || !in_array($lockedOrder->status, $this->completedStatuses, true)) {
+                    throw new \RuntimeException('The order is no longer completed. Refresh the order list and try again.');
+                }
+
+                DB::table('botkeeping_order_items')
+                    ->where('firestore_order_id', $orderId)
+                    ->delete();
+
+                DB::table('botkeeping_orders')
+                    ->where('id', $lockedOrder->id)
+                    ->delete();
+            });
+        } catch (\RuntimeException $error) {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', $error->getMessage());
+        }
+
+        File::deleteDirectory(storage_path('app/order-media/' . $orderId));
+
+        return redirect('bigbyte-app/order-history')
+            ->with('success', 'Completed order #' . $orderNumber . ' was deleted. Its stock ledger entries were kept.');
     }
 }

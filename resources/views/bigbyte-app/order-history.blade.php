@@ -36,7 +36,7 @@
                             <p class="text-muted">New app orders awaiting farm-operator confirmation will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $pendingOrders, 'showCancel' => true])
+                        @include('bigbyte-app._orders-table', ['orders' => $pendingOrders, 'showCancel' => true, 'showDelete' => false])
                     @endif
                 </div>
             </div>
@@ -54,7 +54,7 @@
                             <p class="text-muted">Orders being processed by the farm operator will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $ongoingOrders, 'showCancel' => true])
+                        @include('bigbyte-app._orders-table', ['orders' => $ongoingOrders, 'showCancel' => true, 'showDelete' => false])
                     @endif
                 </div>
             </div>
@@ -72,7 +72,7 @@
                             <p class="text-muted">Delivered, rejected, and cancelled orders will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $completedOrders, 'showCancel' => false])
+                        @include('bigbyte-app._orders-table', ['orders' => $completedOrders, 'showCancel' => false, 'showDelete' => $canDeleteCompletedOrders])
                     @endif
                 </div>
             </div>
