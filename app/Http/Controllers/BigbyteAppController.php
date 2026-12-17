@@ -30,8 +30,13 @@ class BigbyteAppController extends Controller
 
     public function orderHistory()
     {
-        $canDeleteCompletedOrders = Auth::user()->role === 'admin';
-        $tablesReady = $this->orderHistorySchemaReady();
+        $user = Auth::user();
+        $canDeleteCompletedOrders = $user && isset($user->role) && $user->role === 'admin';
+        try {
+            $tablesReady = $this->orderHistorySchemaReady();
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure('order-history schema check', $error);
+        }
         $pendingOrders = null;
         $ongoingOrders = null;
         $completedOrders = null;
@@ -82,14 +87,16 @@ class BigbyteAppController extends Controller
                         $itemsByOrder[$item->firestore_order_id][] = $item;
                     }
                 }
-            } catch (\Exception $error) {
-                Log::error('Bigbyte app order history could not load: ' . $error->getMessage());
+            } catch (\Throwable $error) {
+                Log::error(
+                    'Bigbyte app order history could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString()
+                );
                 $tablesReady = false;
                 $ordersLoadError = true;
             }
         }
 
-        return view('bigbyte-app.order-history', compact(
+        return $this->renderOrderPage('bigbyte-app.order-history', compact(
             'tablesReady',
             'pendingOrders',
             'ongoingOrders',
@@ -102,7 +109,11 @@ class BigbyteAppController extends Controller
 
     public function appOrders()
     {
-        $tablesReady = $this->orderHistorySchemaReady();
+        try {
+            $tablesReady = $this->orderHistorySchemaReady();
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure('app-orders schema check', $error);
+        }
         $pendingOrders = null;
         $itemsByOrder = array();
         $ordersLoadError = false;
@@ -135,14 +146,16 @@ class BigbyteAppController extends Controller
                         $itemsByOrder[$item->firestore_order_id][] = $item;
                     }
                 }
-            } catch (\Exception $error) {
-                Log::error('Bigbyte app pending orders could not load: ' . $error->getMessage());
+            } catch (\Throwable $error) {
+                Log::error(
+                    'Bigbyte app pending orders could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString()
+                );
                 $tablesReady = false;
                 $ordersLoadError = true;
             }
         }
 
-        return view('bigbyte-app.app-orders', compact(
+        return $this->renderOrderPage('bigbyte-app.app-orders', compact(
             'tablesReady',
             'pendingOrders',
             'itemsByOrder',
@@ -152,29 +165,78 @@ class BigbyteAppController extends Controller
 
     public function showOrder($orderId)
     {
-        if (!$this->orderHistorySchemaReady()) {
+        try {
+            $tablesReady = $this->orderHistorySchemaReady();
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure('order-detail schema check', $error);
+        }
+        if (!$tablesReady) {
             abort(503, 'The Botkeeping order tables are incomplete. Apply the order migrations and retry.');
         }
 
-        $order = DB::table('botkeeping_orders')
-            ->where('firestore_order_id', $orderId)
-            ->first();
+        try {
+            $order = DB::table('botkeeping_orders')
+                ->where('firestore_order_id', $orderId)
+                ->first();
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure('order-detail query', $error);
+        }
         if (!$order) {
             abort(404);
         }
         $this->normalizeOrderHistoryRecord($order);
 
-        $itemsQuery = DB::table('botkeeping_order_items')
-            ->where('firestore_order_id', $orderId);
-        if (Schema::hasColumn('botkeeping_order_items', 'id')) {
-            $itemsQuery->orderBy('id', 'asc');
+        try {
+            $itemsQuery = DB::table('botkeeping_order_items')
+                ->where('firestore_order_id', $orderId);
+            if (Schema::hasColumn('botkeeping_order_items', 'id')) {
+                $itemsQuery->orderBy('id', 'asc');
+            }
+            $items = $itemsQuery->get();
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure('order-detail items query', $error);
         }
-        $items = $itemsQuery->get();
         foreach ($items as $item) {
             $this->normalizeOrderHistoryItem($item);
         }
 
-        return view('bigbyte-app.order-show', compact('order', 'items'));
+        return $this->renderOrderPage('bigbyte-app.order-show', compact('order', 'items'), 'order detail rendering');
+    }
+
+    private function renderOrderPage($view, array $data, $context)
+    {
+        try {
+            return response(view($view, $data)->render());
+        } catch (\Throwable $error) {
+            return $this->orderPageFailure($context, $error);
+        }
+    }
+
+    private function orderPageFailure($context, \Throwable $error)
+    {
+        $reference = 'order-page-' . date('Ymd-His') . '-' . substr(sha1(uniqid(mt_rand(), true)), 0, 8);
+        Log::error(
+            'Bigbyte app ' . $context . ' failed [' . $reference . ']: ' .
+            $error->getMessage() . "\n" . $error->getTraceAsString()
+        );
+        $user = Auth::user();
+        $adminError = $user && isset($user->role) && $user->role === 'admin'
+            ? '<p><strong>Error:</strong> ' . htmlspecialchars($error->getMessage(), ENT_QUOTES, 'UTF-8') . '</p>'
+            : '';
+
+        $content = '<!doctype html><html><head><meta charset="utf-8">' .
+            '<meta name="viewport" content="width=device-width, initial-scale=1">' .
+            '<title>Orders unavailable</title></head>' .
+            '<body style="margin:0;background:#ecf0f5;font:14px Arial,sans-serif;color:#333">' .
+            '<main style="max-width:760px;margin:40px auto;padding:24px;background:#fff;border-top:3px solid #3c8dbc">' .
+            '<h2 style="margin-top:0">Orders could not be displayed</h2>' .
+            '<p>The order page failed while loading. The error was recorded in the Laravel log.</p>' .
+            $adminError .
+            '<p>Reference: <strong>' . htmlspecialchars($reference, ENT_QUOTES, 'UTF-8') . '</strong></p>' .
+            '<p><a href="' . htmlspecialchars(url('bigbyte-app/app-orders'), ENT_QUOTES, 'UTF-8') . '">Return to App Orders</a></p>' .
+            '</main></body></html>';
+
+        return response($content, 500, ['Content-Type' => 'text/html; charset=UTF-8']);
     }
 
     private function orderHistorySchemaReady()
