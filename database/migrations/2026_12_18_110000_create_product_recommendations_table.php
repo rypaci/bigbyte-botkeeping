@@ -20,8 +20,9 @@ class CreateProductRecommendationsTable extends Migration
 
         // MySQL DDL is not rolled back when a migration fails. If an earlier
         // attempt created the table but did not reach Laravel's migrations
-        // table, adopt that table after verifying its shape, then finish any
-        // missing indexes and foreign keys before Laravel records the migration.
+        // table, adopt that table after verifying its shape and unique index.
+        // Product IDs are validated by the API; avoid foreign keys because the
+        // legacy products table is not consistently FK-openable on deployment.
         foreach ([
             'id',
             'product_id',
@@ -37,14 +38,6 @@ class CreateProductRecommendationsTable extends Migration
         }
 
         $this->ensureUniqueProductPair();
-        $this->ensureProductForeignKey(
-            'product_id',
-            'product_recommendations_product_fk'
-        );
-        $this->ensureProductForeignKey(
-            'recommended_product_id',
-            'product_recommendations_recommended_fk'
-        );
     }
 
     /**
@@ -119,34 +112,4 @@ class CreateProductRecommendationsTable extends Migration
         });
     }
 
-    private function ensureProductForeignKey($column, $constraintName)
-    {
-        $foreignKeys = $this->metadata(
-            'SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME ' .
-            'FROM information_schema.KEY_COLUMN_USAGE ' .
-            'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ' .
-            'AND COLUMN_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL',
-            ['product_recommendations', $column]
-        );
-
-        foreach ($foreignKeys as $foreignKey) {
-            // Use normalized keys since PDO driver versions differ in how
-            // they preserve the casing of information_schema result labels.
-            $foreignKey = array_change_key_case((array) $foreignKey, CASE_LOWER);
-
-            if ($foreignKey['referenced_table_name'] === 'products' &&
-                $foreignKey['referenced_column_name'] === 'id') {
-                return;
-            }
-
-            throw new \RuntimeException(
-                'Existing product_recommendations foreign key does not match products.id for ' . $column
-            );
-        }
-
-        Schema::table('product_recommendations', function (Blueprint $table) use ($column, $constraintName) {
-            $table->foreign($column, $constraintName)
-                ->references('id')->on('products')->onDelete('cascade');
-        });
-    }
 }
