@@ -100,6 +100,56 @@ class BigbyteAppController extends Controller
         ));
     }
 
+    public function appOrders()
+    {
+        $tablesReady = $this->orderHistorySchemaReady();
+        $pendingOrders = null;
+        $itemsByOrder = array();
+        $ordersLoadError = false;
+
+        if ($tablesReady) {
+            try {
+                $pendingOrders = DB::table('botkeeping_orders')
+                    ->whereIn('status', $this->pendingStatuses)
+                    ->orderBy('ordered_at', 'desc')
+                    ->orderBy('order_number', 'desc')
+                    ->paginate(25, ['*'], 'appOrdersPage');
+
+                $orderIds = array();
+                foreach ($pendingOrders as $order) {
+                    $this->normalizeOrderHistoryRecord($order);
+                    $orderIds[] = $order->firestore_order_id;
+                }
+
+                if (!empty($orderIds)) {
+                    $itemsQuery = DB::table('botkeeping_order_items')
+                        ->whereIn('firestore_order_id', $orderIds);
+                    if (Schema::hasColumn('botkeeping_order_items', 'id')) {
+                        $itemsQuery->orderBy('id', 'asc');
+                    }
+                    foreach ($itemsQuery->get() as $item) {
+                        $this->normalizeOrderHistoryItem($item);
+                        if (!isset($itemsByOrder[$item->firestore_order_id])) {
+                            $itemsByOrder[$item->firestore_order_id] = array();
+                        }
+                        $itemsByOrder[$item->firestore_order_id][] = $item;
+                    }
+                }
+            } catch (\Exception $error) {
+                Log::error('Bigbyte app pending orders could not load: ' . $error->getMessage());
+                $tablesReady = false;
+                $ordersLoadError = true;
+            }
+        }
+
+        return view('bigbyte-app.app-orders', compact(
+            'tablesReady',
+            'pendingOrders',
+            'itemsByOrder',
+            'ordersLoadError'
+        ));
+    }
+
     public function showOrder($orderId)
     {
         if (!$this->orderHistorySchemaReady()) {
