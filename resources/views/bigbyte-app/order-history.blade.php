@@ -18,9 +18,13 @@
         @if(session('error'))
             <div class="alert alert-danger">{{ session('error') }}</div>
         @endif
-        @if(!$tablesReady)
+        @if($ordersLoadError)
+            <div class="alert alert-danger">
+                Orders could not be loaded from Botkeeping. The failure was recorded in the Laravel log; refresh the page or have the administrator check the latest error entry.
+            </div>
+        @elseif(!$tablesReady)
             <div class="alert alert-warning">
-                The Bigbyte app order tables are not available yet. Run the Botkeeping order-table migration to enable these orders.
+                The Bigbyte app order tables are missing required fields or migrations. Apply the Botkeeping order-table migrations to enable these orders.
             </div>
         @else
             <div class="box box-primary">
