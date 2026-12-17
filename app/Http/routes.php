@@ -64,11 +64,20 @@ Route::options('api/v1/orders', function () {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
-        ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        ->header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
 });
 Route::get('api/v1/orders', 'Api\\InventoryApiController@listOrders')
     ->middleware('throttle:180,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
+    ->middleware('throttle:30,1');
+Route::options('api/v1/orders/{orderId}', function ($orderId) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'DELETE, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}');
+Route::delete('api/v1/orders/{orderId}', 'Api\\InventoryApiController@deleteCompletedOrder')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
     ->middleware('throttle:30,1');
 Route::post('api/v1/orders/{orderId}/status', 'Api\\InventoryApiController@syncOrderStatus')
     ->where('orderId', '[A-Za-z0-9_-]{1,64}')

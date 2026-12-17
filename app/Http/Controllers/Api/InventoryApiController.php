@@ -9,6 +9,7 @@ use App\Product;
 use App\ProductBatch;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 
@@ -584,6 +585,73 @@ class InventoryApiController extends Controller
         }
 
         return $this->json(['data' => $data]);
+    }
+
+    /** Allow administrators to remove stale orders from the app's completed list. */
+    public function deleteCompletedOrder(Request $request, $orderId)
+    {
+        if (!Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items')) {
+            return $this->json([
+                'message' => 'The Botkeeping app order migration has not been applied yet.',
+            ], 409);
+        }
+
+        $auth = $this->firebaseAdmin($request, ['admin']);
+        $isLocalDevelopment = !empty($auth['local_dev']);
+        if ($auth['status'] !== 200 ||
+            (!$isLocalDevelopment && $auth['role'] !== 'admin')) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json([
+                'message' => isset($auth['message'])
+                    ? $auth['message']
+                    : 'Only an administrator can delete completed orders.',
+            ], $status);
+        }
+
+        $completedStatuses = ['delivered', 'rejected', 'cancelled'];
+        try {
+            $orderNumber = DB::transaction(function () use ($orderId, $completedStatuses) {
+                $order = DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$order) {
+                    throw new \RuntimeException('ORDER_NOT_FOUND');
+                }
+                if (!in_array($order->status, $completedStatuses, true)) {
+                    throw new \RuntimeException('ORDER_NOT_COMPLETED');
+                }
+
+                DB::table('botkeeping_order_items')
+                    ->where('firestore_order_id', $orderId)
+                    ->delete();
+                DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->delete();
+
+                return (int) $order->order_number;
+            });
+        } catch (\RuntimeException $error) {
+            if ($error->getMessage() === 'ORDER_NOT_FOUND') {
+                return $this->json(['message' => 'Completed order not found in Botkeeping.'], 404);
+            }
+            if ($error->getMessage() === 'ORDER_NOT_COMPLETED') {
+                return $this->json([
+                    'message' => 'Only delivered, rejected, or cancelled orders can be deleted.',
+                ], 409);
+            }
+            throw $error;
+        }
+
+        // Keep inventory_order_deductions so deleting a historical order does
+        // not silently add its stock back into inventory.
+        File::deleteDirectory(storage_path('app/order-media/' . $orderId));
+
+        return $this->json([
+            'message' => 'Completed order #' . $orderNumber . ' was deleted. Its stock ledger entries were kept.',
+        ]);
     }
 
     public function syncOrderStatus(Request $request, $orderId)
