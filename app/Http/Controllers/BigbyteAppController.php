@@ -380,6 +380,10 @@ class BigbyteAppController extends Controller
 
     public function approveStockRequest($id)
     {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
         if (!Schema::hasTable('botkeeping_stock_requests') || !Schema::hasTable('products') || !Schema::hasTable('inventories') || !Schema::hasTable('product_batches')) {
             return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request tables are missing. Run migrations first.');
         }
@@ -449,6 +453,10 @@ class BigbyteAppController extends Controller
 
     public function rejectStockRequest($id)
     {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
         if (!Schema::hasTable('botkeeping_stock_requests')) {
             return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request table is missing.');
         }
