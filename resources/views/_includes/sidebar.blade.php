@@ -164,6 +164,9 @@
                     <li class="{{ add_active_class($route_uri, 'bigbyte-app/stock-requests') }}">
                         <a href="{{ url('bigbyte-app/stock-requests') }}"><span>Stock Requests</span></a>
                     </li>
+                    <li class="{{ add_active_class($route_uri, 'bigbyte-app/sales') }}">
+                        <a href="{{ url('bigbyte-app/sales') }}"><span>Sales</span></a>
+                    </li>
                 </ul>
             </li>
         </ul><!-- /.sidebar-menu -->
