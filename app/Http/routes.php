@@ -49,9 +49,9 @@ Route::options('api/v1/stock-requests', function () {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 });
-Route::get('api/v1/stock-requests', 'Api\\\\InventoryApiController@listStockRequests')
+Route::get('api/v1/stock-requests', 'Api\\InventoryApiController@listStockRequests')
     ->middleware('throttle:60,1');
-Route::post('api/v1/stock-requests', 'Api\\\\InventoryApiController@storeStockRequest')
+Route::post('api/v1/stock-requests', 'Api\\InventoryApiController@storeStockRequest')
     ->middleware('throttle:30,1');
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
