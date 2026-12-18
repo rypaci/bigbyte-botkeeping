@@ -348,6 +348,9 @@ existing table, columns, and indexes directly from MySQL metadata. This keeps it
 pretend output accurate on Laravel 5.2, whose schema helpers return empty results
 during `--pretend`. Recommendation product IDs are validated by the API rather than
 database foreign keys to the legacy `products` table.
+The product variants table also stores `product_id` without a foreign key for the
+same deployment limitation; the API validates ownership, and product deletion removes
+the associated variants explicitly.
 
 Every run snapshots the database to `storage/db-backups/pre-migrate-<timestamp>.sql` first
 and refuses to continue unless the dump completed. The last 10 are kept. `storage/` is
