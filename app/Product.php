@@ -8,7 +8,12 @@ class Product extends Model
 {
     protected $table = 'products';
     
-    public $fillable = ['name', 'description', 'price', 'inventory_status', 'vendor_id', 'sr_priority', 'cost_price', 'stock_threshold', 'barcode', 'signature_product'];
+    public $fillable = ['name', 'description', 'price', 'inventory_status', 'vendor_id', 'sr_priority', 'cost_price', 'stock_threshold', 'barcode', 'signature_product', 'has_variants'];
+
+    public function variants()
+    {
+        return $this->hasMany(ProductVariant::class, 'product_id');
+    }
 
         /**
          * Active signature products whose remaining stock is zero or at/below their stock threshold,

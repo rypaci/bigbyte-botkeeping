@@ -131,6 +131,13 @@ class InventoryApiController extends Controller
                 'recommendation_ids' => isset($recommendationsByProduct[$product->id])
                     ? $recommendationsByProduct[$product->id]
                     : [],
+                'has_variants' => (bool) $product->has_variants,
+                'variants' => (bool) $product->has_variants
+                    ? DB::table('product_variants')
+                        ->where('product_id', $product->id)
+                        ->orderBy('variant_name', 'ASC')
+                        ->get(['id', 'variant_name', 'price_override', 'stock_qty'])
+                    : [],
             ];
 
             $totals['cost_price'] += $cost;
