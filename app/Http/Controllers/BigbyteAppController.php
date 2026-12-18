@@ -219,10 +219,8 @@ class BigbyteAppController extends Controller
             'Bigbyte app ' . $context . ' failed [' . $reference . ']: ' .
             $error->getMessage() . "\n" . $error->getTraceAsString()
         );
-        $user = Auth::user();
-        $adminError = $user && isset($user->role) && $user->role === 'admin'
-            ? '<p><strong>Error:</strong> ' . htmlspecialchars($error->getMessage(), ENT_QUOTES, 'UTF-8') . '</p>'
-            : '';
+        $errorDetail = '<p><strong>Error:</strong> ' . htmlspecialchars($error->getMessage(), ENT_QUOTES, 'UTF-8') . '</p>'
+            . '<p><small>' . htmlspecialchars($error->getFile() . ':' . $error->getLine(), ENT_QUOTES, 'UTF-8') . '</small></p>';
 
         $content = '<!doctype html><html><head><meta charset="utf-8">' .
             '<meta name="viewport" content="width=device-width, initial-scale=1">' .
@@ -231,7 +229,7 @@ class BigbyteAppController extends Controller
             '<main style="max-width:760px;margin:40px auto;padding:24px;background:#fff;border-top:3px solid #3c8dbc">' .
             '<h2 style="margin-top:0">Orders could not be displayed</h2>' .
             '<p>The order page failed while loading. The error was recorded in the Laravel log.</p>' .
-            $adminError .
+            $errorDetail .
             '<p>Reference: <strong>' . htmlspecialchars($reference, ENT_QUOTES, 'UTF-8') . '</strong></p>' .
             '<p><a href="' . htmlspecialchars(url('bigbyte-app/app-orders'), ENT_QUOTES, 'UTF-8') . '">Return to App Orders</a></p>' .
             '</main></body></html>';
