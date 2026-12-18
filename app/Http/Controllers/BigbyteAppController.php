@@ -350,6 +350,126 @@ class BigbyteAppController extends Controller
         ]);
     }
 
+    public function stockRequests()
+    {
+        try {
+            $tablesReady = Schema::hasTable('botkeeping_stock_requests') && Schema::hasTable('products');
+        } catch (\Exception $error) {
+            return $this->orderPageFailure('stock-requests schema check', $error);
+        }
+
+        $requests = null;
+        $requestsLoadError = false;
+        if ($tablesReady) {
+            try {
+                $requests = DB::table('botkeeping_stock_requests as sr')
+                    ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+                    ->select('sr.*', 'p.inventory_status')
+                    ->orderByRaw("CASE WHEN sr.status = 'pending' THEN 0 WHEN sr.status = 'approved' THEN 1 ELSE 2 END")
+                    ->orderBy('sr.created_at', 'desc')
+                    ->paginate(25, ['*'], 'stockReqPage');
+            } catch (\Exception $error) {
+                Log::error('Bigbyte app stock requests could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
+                $tablesReady = false;
+                $requestsLoadError = true;
+            }
+        }
+
+        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'requests', 'requestsLoadError'), 'stock requests rendering');
+    }
+
+    public function approveStockRequest($id)
+    {
+        if (!Schema::hasTable('botkeeping_stock_requests') || !Schema::hasTable('products') || !Schema::hasTable('inventories') || !Schema::hasTable('product_batches')) {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request tables are missing. Run migrations first.');
+        }
+
+        try {
+            DB::transaction(function () use ($id) {
+                $row = DB::table('botkeeping_stock_requests')->where('id', $id)->lockForUpdate()->first();
+                if (!$row) {
+                    throw new \RuntimeException('Stock request not found.');
+                }
+                if ((string) $row->status !== 'pending') {
+                    throw new \RuntimeException('Only pending stock requests can be approved.');
+                }
+
+                $product = \App\Product::find((int) $row->product_id);
+                if (!$product) {
+                    throw new \RuntimeException('Requested product no longer exists.');
+                }
+                if ((string) $product->inventory_status !== 'Active') {
+                    throw new \RuntimeException('Only active products can receive stock.');
+                }
+
+                $batchCode = trim((string) $row->batch_code);
+                if ($batchCode !== '' && \App\ProductBatch::where('product_id', $row->product_id)->where('batch_code', $batchCode)->exists()) {
+                    throw new \RuntimeException('That batch code already exists for this product.');
+                }
+
+                $receivedDate = date('Y-m-d');
+                $inventory = new \App\Inventory();
+                $inventory->pro_id = (int) $row->product_id;
+                $inventory->added_qty = (int) $row->quantity;
+                $inventory->date = $receivedDate;
+                $inventory->save();
+
+                $batch = \App\ProductBatch::create([
+                    'product_id' => (int) $row->product_id,
+                    'inventory_id' => $inventory->id,
+                    'batch_code' => $batchCode !== '' ? $batchCode : 'pending',
+                    'original_qty' => (int) $row->quantity,
+                    'expiry_date' => $row->expiry_date ?: null,
+                    'received_date' => $receivedDate,
+                    'note' => $row->batch_note ?: null,
+                ]);
+                if ($batchCode === '') {
+                    $batch->batch_code = 'B-' . str_pad($batch->id, 3, '0', STR_PAD_LEFT);
+                    $batch->save();
+                }
+
+                $user = Auth::user();
+                DB::table('botkeeping_stock_requests')->where('id', $id)->update([
+                    'status' => 'approved',
+                    'reviewed_by' => $user ? $user->id : null,
+                    'reviewed_by_name' => $user ? $user->name : null,
+                    'reviewed_at' => date('Y-m-d H:i:s'),
+                    'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+            });
+        } catch (\RuntimeException $error) {
+            return redirect('bigbyte-app/stock-requests')->with('error', $error->getMessage());
+        } catch (\Exception $error) {
+            Log::error('Stock request approve failed: ' . $error->getMessage());
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Could not approve the stock request.');
+        }
+
+        return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request approved and inventory updated.');
+    }
+
+    public function rejectStockRequest($id)
+    {
+        if (!Schema::hasTable('botkeeping_stock_requests')) {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request table is missing.');
+        }
+        $row = DB::table('botkeeping_stock_requests')->where('id', $id)->first();
+        if (!$row) {
+            abort(404);
+        }
+        if ((string) $row->status !== 'pending') {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Only pending stock requests can be rejected.');
+        }
+        $user = Auth::user();
+        DB::table('botkeeping_stock_requests')->where('id', $id)->update([
+            'status' => 'rejected',
+            'reviewed_by' => $user ? $user->id : null,
+            'reviewed_by_name' => $user ? $user->name : null,
+            'reviewed_at' => date('Y-m-d H:i:s'),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+        return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request rejected.');
+    }
+
     public function cancelOrder($orderId)
     {
         if (!Schema::hasTable('botkeeping_orders')) {

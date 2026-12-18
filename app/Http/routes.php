@@ -42,6 +42,17 @@ Route::put('api/v1/inventory/{id}', 'Api\\InventoryApiController@update')
 Route::post('api/v1/inventory/{id}/stock', 'Api\\InventoryApiController@addStock')
     ->where('id', '[0-9]+')
     ->middleware('throttle:60,1');
+
+Route::options('api/v1/stock-requests', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+});
+Route::get('api/v1/stock-requests', 'Api\\\\InventoryApiController@listStockRequests')
+    ->middleware('throttle:60,1');
+Route::post('api/v1/stock-requests', 'Api\\\\InventoryApiController@storeStockRequest')
+    ->middleware('throttle:30,1');
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')
@@ -250,6 +261,9 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::post('bigbyte-app/order-history/{orderId}/delete', 'BigbyteAppController@deleteCompletedOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
+    Route::get('bigbyte-app/stock-requests', 'BigbyteAppController@stockRequests');
+    Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
+    Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
 
     Route::resource('service-list', 'ServiceCRUDController');
 
