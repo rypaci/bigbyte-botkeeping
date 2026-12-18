@@ -132,7 +132,13 @@ every request returns HTTP 500 with nothing in `storage/logs/laravel.log`, becau
 failure happens before the logger exists.
 
 `php8-compat-patch.php` keeps `E_DEPRECATED` out of both `error_reporting()` and the rethrow
-path. It is idempotent, and `php php8-compat-patch.php --check` exits non-zero if the patch
+path. It also patches `vendor/laravel/.../Query/Processors/MySqlProcessor.php` so
+`processColumnListing()` tolerates `information_schema.columns` rows that expose
+`COLUMN_NAME` (uppercase) or no `column_name` at all instead of crashing with
+`Undefined property: stdClass::$column_name` — that crash took the Bigbyte app order pages
+down on the live server.
+
+It is idempotent, and `php php8-compat-patch.php --check` exits non-zero if the patch
 is missing — the deploy runs that check so an unpatched `vendor/` fails the run instead of
 taking the site down.
 
@@ -402,5 +408,25 @@ clean tree.
 
 If that symptom ever returns, the cause is the same: a migration applied by hand without
 being recorded. Record it rather than editing the migration.
+
+### Bigbyte App — Stock Requests
+
+`bigbyte-app/stock-requests` lists farm-operator stock requests and lets an admin approve
+or reject them. Approving adds the requested quantity to Botkeeping inventory and creates
+a `product_batches` row; rejecting just flips the request status.
+
+Route wiring (`app/Http/routes.php`):
+
+- `GET  bigbyte-app/stock-requests`        → `BigbyteAppController@stockRequests`
+- `POST bigbyte-app/stock-requests/{id}/approve`  → `BigbyteAppController@approveStockRequest`
+- `POST bigbyte-app/stock-requests/{id}/reject`   → `BigbyteAppController@rejectStockRequest`
+
+The table is created by migration
+`2026_12_18_120000_create_botkeeping_stock_requests_table`. Deploys never run migrations,
+so run the **Migrate** workflow after the deploy ships the migration files, otherwise the
+page shows "The stock request table is missing."
+
+The sidebar (`resources/views/_includes/sidebar.blade.php`) has "Orders" and "Stock Requests"
+items under the **Bigbyte App** treeview (the "App Orders" tab was removed).
 
 ---
