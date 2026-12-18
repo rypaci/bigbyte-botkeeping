@@ -7,6 +7,7 @@ use App\AllImages;
 use App\Inventory;
 use App\Product;
 use App\ProductBatch;
+use App\ProductVariant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -317,6 +318,7 @@ class InventoryApiController extends Controller
             'batch_code' => 'max:50',
             'expiry_date' => 'date',
             'batch_note' => 'max:255',
+            'variant_id' => 'sometimes|integer|exists:product_variants,id',
         ]);
 
         if ($validator->fails()) {
@@ -328,12 +330,19 @@ class InventoryApiController extends Controller
 
         $quantity = (int) $request->input('quantity');
         $batchCode = trim((string) $request->input('batch_code', ''));
+        $variantId = $request->filled('variant_id') ? (int) $request->input('variant_id') : null;
+        if ($variantId !== null) {
+            $variant = ProductVariant::where('id', $variantId)->where('product_id', $id)->first();
+            if (!$variant) {
+                return $this->json(['message' => 'Variant not found for this product.'], 404);
+            }
+        }
         if ($batchCode !== '' && ProductBatch::where('product_id', $id)->where('batch_code', $batchCode)->exists()) {
             return $this->json(['message' => 'That batch code already exists for this product.'], 422);
         }
 
         $receivedDate = date('Y-m-d');
-        DB::transaction(function () use ($request, $id, $quantity, $batchCode, $receivedDate) {
+        DB::transaction(function () use ($request, $id, $quantity, $batchCode, $receivedDate, $variantId, $variant) {
             $inventory = new Inventory();
             $inventory->pro_id = $id;
             $inventory->added_qty = $quantity;
@@ -353,6 +362,10 @@ class InventoryApiController extends Controller
             if ($batchCode === '') {
                 $batch->batch_code = 'B-' . str_pad($batch->id, 3, '0', STR_PAD_LEFT);
                 $batch->save();
+            }
+
+            if ($variantId !== null && $variant) {
+                $variant->increment('stock_qty', $quantity);
             }
         });
 
@@ -869,6 +882,7 @@ class InventoryApiController extends Controller
         }
 
         $quantities = [];
+        $variantQuantities = [];
         foreach (DB::table('botkeeping_order_items')->where('firestore_order_id', $orderId)->get() as $line) {
             $productId = (int) $line->product_id;
             $quantity = (int) $line->quantity;
@@ -876,13 +890,17 @@ class InventoryApiController extends Controller
                 return $this->json(['message' => 'The order contains an invalid product quantity.'], 422);
             }
             $quantities[$productId] = isset($quantities[$productId]) ? $quantities[$productId] + $quantity : $quantity;
+            if (!empty($line->variant_id)) {
+                $variantId = (int) $line->variant_id;
+                $variantQuantities[$variantId] = isset($variantQuantities[$variantId]) ? $variantQuantities[$variantId] + $quantity : $quantity;
+            }
         }
         if (empty($quantities)) {
             return $this->json(['message' => 'The Botkeeping order has no saved items.'], 422);
         }
 
         try {
-            DB::transaction(function () use ($orderId, $quantities) {
+            DB::transaction(function () use ($orderId, $quantities, $variantQuantities) {
                 $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->lockForUpdate()->first();
                 if (!$order || !in_array($order->status, ['out_for_delivery', 'delivered'], true)) {
                     throw new \RuntimeException('The order is no longer awaiting delivery confirmation.');
@@ -899,11 +917,21 @@ class InventoryApiController extends Controller
                             throw new \RuntimeException('There is not enough stock remaining to confirm this delivery. Contact the farm operator.');
                         }
                     }
+                    foreach ($variantQuantities as $variantId => $quantity) {
+                        $variant = DB::table('product_variants')->where('id', $variantId)->lockForUpdate()->first();
+                        if (!$variant) throw new \RuntimeException('An ordered variant no longer exists in Botkeeping.');
+                        if ((int) $variant->stock_qty < $quantity) {
+                            throw new \RuntimeException('There is not enough stock remaining for one of the sized items in this order. Contact the farm operator.');
+                        }
+                    }
                     foreach ($quantities as $productId => $quantity) {
                         DB::table('inventory_order_deductions')->insert([
                             'order_id' => $orderId, 'product_id' => $productId, 'quantity' => $quantity,
                             'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
                         ]);
+                    }
+                    foreach ($variantQuantities as $variantId => $quantity) {
+                        DB::table('product_variants')->where('id', $variantId)->decrement('stock_qty', $quantity);
                     }
                 }
                 DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
