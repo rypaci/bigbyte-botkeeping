@@ -132,7 +132,13 @@ every request returns HTTP 500 with nothing in `storage/logs/laravel.log`, becau
 failure happens before the logger exists.
 
 `php8-compat-patch.php` keeps `E_DEPRECATED` out of both `error_reporting()` and the rethrow
-path. It is idempotent, and `php php8-compat-patch.php --check` exits non-zero if the patch
+path. It also patches `vendor/laravel/.../Query/Processors/MySqlProcessor.php` so
+`processColumnListing()` tolerates `information_schema.columns` rows that expose
+`COLUMN_NAME` (uppercase) or no `column_name` at all instead of crashing with
+`Undefined property: stdClass::$column_name` — that crash took the Bigbyte app order pages
+down on the live server.
+
+It is idempotent, and `php php8-compat-patch.php --check` exits non-zero if the patch
 is missing — the deploy runs that check so an unpatched `vendor/` fails the run instead of
 taking the site down.
 
