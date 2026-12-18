@@ -532,19 +532,28 @@ class BigbyteAppController extends Controller
 
                 $metrics = DB::table('botkeeping_orders')
                     ->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
-                    ->get(['status', 'total']);
+                    ->get(['status', 'total', 'fulfillment']);
 
                 foreach ($metrics as $m) {
                     $total = (float) ($m->total ?: 0);
                     $status = strtolower((string) ($m->status ?: 'unknown'));
-                    if (isset($salesMetrics[$status])) {
+                    $fulfillment = strtolower((string) ($m->fulfillment ?: ''));
+                    $isPickup = $fulfillment === 'pickup';
+
+                    if ($status === 'delivered' && $isPickup) {
+                        $bucket = 'pickedup';
+                    } else {
+                        $bucket = $status;
+                    }
+
+                    if (isset($salesMetrics[$bucket])) {
                         $salesMetrics['total_revenue'] += $total;
                         $salesMetrics['total_orders']++;
-                        $salesMetrics[$status]['count']++;
-                        $salesMetrics[$status]['revenue'] += $total;
-                    } elseif (isset($nonSalesMetrics[$status])) {
-                        $nonSalesMetrics[$status]['count']++;
-                        $nonSalesMetrics[$status]['revenue'] += $total;
+                        $salesMetrics[$bucket]['count']++;
+                        $salesMetrics[$bucket]['revenue'] += $total;
+                    } elseif (isset($nonSalesMetrics[$bucket])) {
+                        $nonSalesMetrics[$bucket]['count']++;
+                        $nonSalesMetrics[$bucket]['revenue'] += $total;
                     }
                 }
 

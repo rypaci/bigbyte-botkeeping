@@ -135,9 +135,14 @@
                                                 'cancelled' => 'Cancelled',
                                                 'rejected' => 'Rejected',
                                             ];
-                                            $statusClass = in_array($status, ['delivered', 'pickedup'], true)
+                                            $fulfillment = isset($order->fulfillment) && $order->fulfillment !== ''
+                                                ? strtolower((string) $order->fulfillment)
+                                                : '';
+                                            $isPickup = $fulfillment === 'pickup';
+                                            $displayStatus = ($status === 'delivered' && $isPickup) ? 'pickedup' : $status;
+                                            $statusClass = in_array($displayStatus, ['delivered', 'pickedup'], true)
                                                 ? 'success'
-                                                : (in_array($status, ['cancelled', 'rejected'], true)
+                                                : (in_array($displayStatus, ['cancelled', 'rejected'], true)
                                                     ? 'danger'
                                                     : 'primary');
                                         ?>
@@ -158,7 +163,7 @@
                                                 @endif
                                             </td>
                                             <td>
-                                                <span class="label label-{{ $statusClass }}">{{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}</span>
+                                                <span class="label label-{{ $statusClass }}">{{ isset($statusLabels[$displayStatus]) ? $statusLabels[$displayStatus] : ucwords(str_replace('_', ' ', $status)) }}</span>
                                             </td>
                                             <td class="text-right">&#8369;{{ number_format((float) ($order->total ?: 0), 2) }}</td>
                                             <td>{{ $orderedAt ? $orderedAt->format('M d, Y h:i A') : '—' }}</td>
