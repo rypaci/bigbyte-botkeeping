@@ -8,7 +8,7 @@
 <div class="content-wrapper">
     <section class="content-header">
         <h1>Sales</h1>
-        <p>Completed customer orders: delivered, picked up, cancelled, and rejected.</p>
+        <p>Completed customer orders with sales metrics. Delivered and Picked Up count as sales revenue; Cancelled and Rejected are tracked separately.</p>
     </section>
 
     <section class="content">
@@ -28,16 +28,17 @@
             </div>
         @else
             <div class="row">
-                <div class="col-md-3 col-sm-6 col-xs-12">
+                <div class="col-md-4 col-sm-6 col-xs-12">
                     <div class="info-box bg-aqua">
                         <span class="info-box-icon"><i class="fa fa-money"></i></span>
                         <div class="info-box-content">
-                            <span class="info-box-text">Total Sales</span>
+                            <span class="info-box-text">Total Sales Revenue</span>
                             <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_revenue'], 2) }}</span>
+                            <div class="progress-description">{{ number_format($salesMetrics['total_orders']) }} completed orders</div>
                         </div>
                     </div>
                 </div>
-                <div class="col-md-3 col-sm-6 col-xs-12">
+                <div class="col-md-4 col-sm-6 col-xs-12">
                     <div class="info-box bg-green">
                         <span class="info-box-icon"><i class="fa fa-check"></i></span>
                         <div class="info-box-content">
@@ -47,27 +48,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="col-md-3 col-sm-6 col-xs-12">
-                    <div class="info-box bg-yellow">
-                        <span class="info-box-icon"><i class="fa fa-user-times"></i></span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Cancelled</span>
-                            <span class="info-box-number">{{ number_format($salesMetrics['cancelled']['count']) }} orders</span>
-                            <div class="progress-description">&#8369;{{ number_format($salesMetrics['cancelled']['revenue'], 2) }}</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-md-3 col-sm-6 col-xs-12">
-                    <div class="info-box bg-red">
-                        <span class="info-box-icon"><i class="fa fa-times"></i></span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Rejected</span>
-                            <span class="info-box-number">{{ number_format($salesMetrics['rejected']['count']) }} orders</span>
-                            <div class="progress-description">&#8369;{{ number_format($salesMetrics['rejected']['revenue'], 2) }}</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-md-3 col-sm-6 col-xs-12">
+                <div class="col-md-4 col-sm-6 col-xs-12">
                     <div class="info-box bg-blue">
                         <span class="info-box-icon"><i class="fa fa-shopping-cart"></i></span>
                         <div class="info-box-content">
@@ -79,16 +60,43 @@
                 </div>
             </div>
 
+            <div class="callout callout-warning">
+                <h4>Non-Sales Orders</h4>
+                <p>Cancelled and Rejected orders do not count toward sales revenue.</p>
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="info-box bg-red">
+                            <span class="info-box-icon"><i class="fa fa-times"></i></span>
+                            <div class="info-box-content">
+                                <span class="info-box-text">Cancelled</span>
+                                <span class="info-box-number">{{ number_format($nonSalesMetrics['cancelled']['count']) }} orders</span>
+                                <div class="progress-description">&#8369;{{ number_format($nonSalesMetrics['cancelled']['revenue'], 2) }}</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-box bg-red">
+                            <span class="info-box-icon"><i class="fa fa-exclamation-triangle"></i></span>
+                            <div class="info-box-content">
+                                <span class="info-box-text">Rejected</span>
+                                <span class="info-box-number">{{ number_format($nonSalesMetrics['rejected']['count']) }} orders</span>
+                                <div class="progress-description">&#8369;{{ number_format($nonSalesMetrics['rejected']['revenue'], 2) }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <div class="box box-primary">
                 <div class="box-header with-border">
-                    <h3 class="box-title">Orders</h3>
+                    <h3 class="box-title">All Completed Orders</h3>
                     <span class="label label-info">{{ number_format($orders->total()) }} total</span>
                 </div>
                 <div class="box-body">
                     @if($orders->count() === 0)
                         <div class="text-center" style="padding: 32px 15px;">
                             <i class="fa fa-shopping-bag" style="font-size: 34px; color: #9aa4af;"></i>
-                            <h4>No sales orders yet</h4>
+                            <h4>No completed orders yet</h4>
                             <p class="text-muted">Delivered, picked up, cancelled, and rejected orders will appear here.</p>
                         </div>
                     @else

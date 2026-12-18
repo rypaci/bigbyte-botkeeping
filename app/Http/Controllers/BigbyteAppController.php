@@ -493,9 +493,11 @@ class BigbyteAppController extends Controller
             'total_revenue' => 0.0,
             'total_orders' => 0,
             'delivered' => ['count' => 0, 'revenue' => 0.0],
+            'pickedup' => ['count' => 0, 'revenue' => 0.0],
+        ];
+        $nonSalesMetrics = [
             'cancelled' => ['count' => 0, 'revenue' => 0.0],
             'rejected' => ['count' => 0, 'revenue' => 0.0],
-            'pickedup' => ['count' => 0, 'revenue' => 0.0],
         ];
 
         if ($tablesReady) {
@@ -511,12 +513,15 @@ class BigbyteAppController extends Controller
 
                 foreach ($metrics as $m) {
                     $total = (float) ($m->total ?: 0);
-                    $salesMetrics['total_revenue'] += $total;
-                    $salesMetrics['total_orders']++;
                     $status = strtolower((string) ($m->status ?: 'unknown'));
                     if (isset($salesMetrics[$status])) {
+                        $salesMetrics['total_revenue'] += $total;
+                        $salesMetrics['total_orders']++;
                         $salesMetrics[$status]['count']++;
                         $salesMetrics[$status]['revenue'] += $total;
+                    } elseif (isset($nonSalesMetrics[$status])) {
+                        $nonSalesMetrics[$status]['count']++;
+                        $nonSalesMetrics[$status]['revenue'] += $total;
                     }
                 }
 
@@ -547,7 +552,7 @@ class BigbyteAppController extends Controller
             }
         }
 
-        return $this->renderOrderPage('bigbyte-app.sales', compact('tablesReady', 'orders', 'ordersItems', 'ordersLoadError', 'salesMetrics'), 'sales rendering');
+        return $this->renderOrderPage('bigbyte-app.sales', compact('tablesReady', 'orders', 'ordersItems', 'ordersLoadError', 'salesMetrics', 'nonSalesMetrics'), 'sales rendering');
     }
 
     public function cancelOrder($orderId)
