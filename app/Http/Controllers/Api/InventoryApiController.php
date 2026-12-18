@@ -192,6 +192,13 @@ class InventoryApiController extends Controller
             'stock_threshold' => 'required|integer|min:0',
             'sku' => 'max:255',
             'status' => 'required|in:Active,Inactive',
+            'has_variants' => 'sometimes|boolean',
+            'variants' => 'sometimes|array',
+            'variants.*.id' => 'sometimes|integer|exists:product_variants,id',
+            'variants.*.variant_name' => 'sometimes|required|string|max:100',
+            'variants.*.price_override' => 'sometimes|nullable|numeric|min:0|max:99999999.99',
+            'variants.*.stock_qty' => 'sometimes|nullable|integer|min:0',
+            'variants.*._delete' => 'sometimes|boolean',
             'recommended_product_ids' => 'array',
             'recommended_product_ids.*' => 'integer|exists:products,id',
         ]);
@@ -239,7 +246,36 @@ class InventoryApiController extends Controller
             $product->stock_threshold = $request->input('stock_threshold');
             $product->sr_priority = $request->input('sku', '');
             $product->inventory_status = $request->input('status');
+            $product->has_variants = $request->boolean('has_variants', $product->has_variants);
             $product->save();
+
+            if ($request->has('variants')) {
+                $variants = $request->input('variants', []);
+                foreach ($variants as $variant) {
+                    if (isset($variant['_delete']) && $variant['_delete'] && isset($variant['id'])) {
+                        ProductVariant::where('id', $variant['id'])->where('product_id', $id)->delete();
+                        continue;
+                    }
+                    if (isset($variant['id'])) {
+                        ProductVariant::where('id', $variant['id'])->where('product_id', $id)->update([
+                            'variant_name' => trim($variant['variant_name']),
+                            'price_override' => isset($variant['price_override']) ? $variant['price_override'] : null,
+                            'stock_qty' => isset($variant['stock_qty']) ? $variant['stock_qty'] : 0,
+                            'updated_at' => date('Y-m-d H:i:s'),
+                        ]);
+                    } else {
+                        ProductVariant::create([
+                            'product_id' => $id,
+                            'variant_name' => trim($variant['variant_name']),
+                            'price_override' => isset($variant['price_override']) ? $variant['price_override'] : null,
+                            'stock_qty' => isset($variant['stock_qty']) ? $variant['stock_qty'] : 0,
+                        ]);
+                    }
+                }
+                if (!$product->has_variants) {
+                    ProductVariant::where('product_id', $id)->delete();
+                }
+            }
 
             if ($activeRecommendationIds !== null) {
                 DB::table('product_recommendations')->where('product_id', $id)->delete();
