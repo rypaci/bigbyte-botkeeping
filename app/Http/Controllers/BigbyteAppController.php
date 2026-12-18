@@ -21,7 +21,7 @@ class BigbyteAppController extends Controller
         'out_for_delivery',
     ];
     private $pendingStatuses = ['submitted'];
-    private $completedStatuses = ['delivered', 'rejected', 'cancelled'];
+    private $completedStatuses = ['delivered', 'rejected', 'cancelled', 'pickedup'];
 
     public function __construct()
     {
@@ -358,16 +358,39 @@ class BigbyteAppController extends Controller
             return $this->orderPageFailure('stock-requests schema check', $error);
         }
 
-        $requests = null;
+        $pendingRequests = null;
+        $approvedRequests = null;
+        $rejectedRequests = null;
         $requestsLoadError = false;
+        $pendingCount = 0;
+        $approvedCount = 0;
+        $rejectedCount = 0;
         if ($tablesReady) {
             try {
-                $requests = DB::table('botkeeping_stock_requests as sr')
+                $pendingRequests = DB::table('botkeeping_stock_requests as sr')
                     ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
                     ->select('sr.*', 'p.inventory_status')
-                    ->orderByRaw("CASE WHEN sr.status = 'pending' THEN 0 WHEN sr.status = 'approved' THEN 1 ELSE 2 END")
+                    ->where('sr.status', 'pending')
                     ->orderBy('sr.created_at', 'desc')
-                    ->paginate(25, ['*'], 'stockReqPage');
+                    ->paginate(25, ['*'], 'pendingReqPage');
+
+                $approvedRequests = DB::table('botkeeping_stock_requests as sr')
+                    ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+                    ->select('sr.*', 'p.inventory_status')
+                    ->where('sr.status', 'approved')
+                    ->orderBy('sr.created_at', 'desc')
+                    ->paginate(25, ['*'], 'approvedReqPage');
+
+                $rejectedRequests = DB::table('botkeeping_stock_requests as sr')
+                    ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+                    ->select('sr.*', 'p.inventory_status')
+                    ->where('sr.status', 'rejected')
+                    ->orderBy('sr.created_at', 'desc')
+                    ->paginate(25, ['*'], 'rejectedReqPage');
+
+                $pendingCount = $pendingRequests->total();
+                $approvedCount = $approvedRequests->total();
+                $rejectedCount = $rejectedRequests->total();
             } catch (\Exception $error) {
                 Log::error('Bigbyte app stock requests could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
                 $tablesReady = false;
@@ -375,7 +398,7 @@ class BigbyteAppController extends Controller
             }
         }
 
-        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'requests', 'requestsLoadError'), 'stock requests rendering');
+        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'pendingRequests', 'approvedRequests', 'rejectedRequests', 'requestsLoadError', 'pendingCount', 'approvedCount', 'rejectedCount'), 'stock requests rendering');
     }
 
     public function approveStockRequest($id)
@@ -476,6 +499,92 @@ class BigbyteAppController extends Controller
             'updated_at' => date('Y-m-d H:i:s'),
         ]);
         return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request rejected.');
+    }
+
+    public function sales()
+    {
+        try {
+            $tablesReady = Schema::hasTable('botkeeping_orders') && Schema::hasTable('botkeeping_order_items');
+        } catch (\Exception $error) {
+            return $this->orderPageFailure('sales schema check', $error);
+        }
+
+        $orders = null;
+        $ordersItems = array();
+        $ordersLoadError = false;
+        $salesMetrics = [
+            'total_revenue' => 0.0,
+            'total_orders' => 0,
+            'delivered' => ['count' => 0, 'revenue' => 0.0],
+            'pickedup' => ['count' => 0, 'revenue' => 0.0],
+        ];
+        $nonSalesMetrics = [
+            'cancelled' => ['count' => 0, 'revenue' => 0.0],
+            'rejected' => ['count' => 0, 'revenue' => 0.0],
+        ];
+
+        if ($tablesReady) {
+            try {
+                $orders = DB::table('botkeeping_orders')
+                    ->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
+                    ->orderBy('ordered_at', 'desc')
+                    ->paginate(25, ['*'], 'salesPage');
+
+                $metrics = DB::table('botkeeping_orders')
+                    ->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
+                    ->get(['status', 'total', 'fulfillment']);
+
+                foreach ($metrics as $m) {
+                    $total = (float) ($m->total ?: 0);
+                    $status = strtolower((string) ($m->status ?: 'unknown'));
+                    $fulfillment = strtolower((string) ($m->fulfillment ?: ''));
+                    $isPickup = $fulfillment === 'pickup';
+
+                    if ($status === 'delivered' && $isPickup) {
+                        $bucket = 'pickedup';
+                    } else {
+                        $bucket = $status;
+                    }
+
+                    if (isset($salesMetrics[$bucket])) {
+                        $salesMetrics['total_revenue'] += $total;
+                        $salesMetrics['total_orders']++;
+                        $salesMetrics[$bucket]['count']++;
+                        $salesMetrics[$bucket]['revenue'] += $total;
+                    } elseif (isset($nonSalesMetrics[$bucket])) {
+                        $nonSalesMetrics[$bucket]['count']++;
+                        $nonSalesMetrics[$bucket]['revenue'] += $total;
+                    }
+                }
+
+                $orderIds = array();
+                foreach ($orders as $order) {
+                    $orderIds[] = $order->firestore_order_id;
+                }
+
+                if (!empty($orderIds)) {
+                    $itemsQuery = DB::table('botkeeping_order_items')
+                        ->whereIn('firestore_order_id', $orderIds);
+                    if (Schema::hasColumn('botkeeping_order_items', 'id')) {
+                        $itemsQuery->orderBy('id', 'asc');
+                    }
+                    $items = $itemsQuery->get();
+
+                    foreach ($items as $item) {
+                        if (!isset($ordersItems[$item->firestore_order_id])) {
+                            $ordersItems[$item->firestore_order_id] = array();
+                        }
+                        $ordersItems[$item->firestore_order_id][] = $item;
+                    }
+                }
+            } catch (\Exception $error) {
+                Log::error('Bigbyte app sales could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
+                $tablesReady = false;
+                $ordersLoadError = true;
+            }
+        }
+
+        return $this->renderOrderPage('bigbyte-app.sales', compact('tablesReady', 'orders', 'ordersItems', 'ordersLoadError', 'salesMetrics', 'nonSalesMetrics'), 'sales rendering');
     }
 
     public function cancelOrder($orderId)

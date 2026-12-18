@@ -429,4 +429,25 @@ page shows "The stock request table is missing."
 The sidebar (`resources/views/_includes/sidebar.blade.php`) has "Orders" and "Stock Requests"
 items under the **Bigbyte App** treeview (the "App Orders" tab was removed).
 
+### Bigbyte App — Sales
+
+`bigbyte-app/sales` shows completed customer orders with metrics for delivered, picked up,
+cancelled, and rejected statuses. It displays revenue totals, order counts per status, and
+a paginated orders table with item details.
+
+Route wiring (`app/Http/routes.php`):
+
+- `GET bigbyte-app/sales` → `BigbyteAppController@sales`
+
+The orders come from `botkeeping_orders` (filtered to statuses `delivered`, `rejected`,
+`cancelled`, `pickedup`) joined with `botkeeping_order_items` for line-item details.
+
+The sidebar (`resources/views/_includes/sidebar.blade.php`) also has a "Sales" item
+under the **Bigbyte App** treeview.
+
+Deploys never run migrations, so run the **Migrate** workflow after the deploy ships the
+order-table migration files (`2026_12_16_100000_create_botkeeping_customer_orders_tables`
+and `2026_12_16_120000_add_order_workflow_fields_to_botkeeping_orders`). Without those
+tables, the Sales page shows a warning to run migrations.
+
 ---

@@ -5802,6 +5802,7 @@ a:focus {
   position: absolute;
   top: 0;
   left: 0;
+  bottom: 0;
   padding-top: 50px;
   min-height: 100%;
   width: 230px;
@@ -5833,7 +5834,8 @@ a:focus {
     transform: translate(0, 0); } }
 
 .sidebar {
-  padding-bottom: 10px; }
+  padding-bottom: 10px;
+  overflow-y: auto; }
 
 .sidebar-form input:focus {
   border-color: transparent; }

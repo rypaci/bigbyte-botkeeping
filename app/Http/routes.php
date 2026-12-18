@@ -49,9 +49,9 @@ Route::options('api/v1/stock-requests', function () {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 });
-Route::get('api/v1/stock-requests', 'Api\\\\InventoryApiController@listStockRequests')
+Route::get('api/v1/stock-requests', 'Api\\InventoryApiController@listStockRequests')
     ->middleware('throttle:60,1');
-Route::post('api/v1/stock-requests', 'Api\\\\InventoryApiController@storeStockRequest')
+Route::post('api/v1/stock-requests', 'Api\\InventoryApiController@storeStockRequest')
     ->middleware('throttle:30,1');
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
@@ -265,9 +265,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
     Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
 
-    Route::get('bigbyte-app/stock-requests', 'BigbyteAppController@stockRequests');
-    Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
-    Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
+    Route::get('bigbyte-app/sales', 'BigbyteAppController@sales');
 
     Route::resource('service-list', 'ServiceCRUDController');
 
