@@ -1289,6 +1289,110 @@ class InventoryApiController extends Controller
         ];
     }
 
+    public function listStockRequests(Request $request)
+    {
+        if (!Schema::hasTable('botkeeping_stock_requests')) {
+            return $this->json(['message' => 'Stock request table is missing. Run php artisan migrate in Botkeeping.'], 409);
+        }
+
+        $auth = $this->firebaseAdmin($request, ['admin', 'branch_manager', 'farm_operator']);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
+        }
+
+        $query = DB::table('botkeeping_stock_requests as sr')
+            ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+            ->select(
+                'sr.id', 'sr.product_id', 'sr.product_name', 'sr.quantity',
+                'sr.batch_code', 'sr.expiry_date', 'sr.batch_note',
+                'sr.requested_by_uid', 'sr.requested_by_name',
+                'sr.status', 'sr.review_note', 'sr.reviewed_by_name', 'sr.reviewed_at',
+                'sr.created_at', 'p.inventory_status'
+            )
+            ->orderBy('sr.created_at', 'desc');
+
+        if (isset($auth['role']) && $auth['role'] === 'farm_operator' && empty($auth['local_dev'])) {
+            $query->where('sr.requested_by_uid', (string) $auth['uid']);
+        }
+
+        $rows = $query->limit(200)->get();
+        $data = array();
+        foreach ($rows as $row) {
+            $data[] = array(
+                'id' => (int) $row->id,
+                'product_id' => (int) $row->product_id,
+                'product_name' => (string) $row->product_name,
+                'quantity' => (int) $row->quantity,
+                'batch_code' => (string) $row->batch_code,
+                'expiry_date' => $row->expiry_date,
+                'batch_note' => (string) $row->batch_note,
+                'requested_by_name' => (string) $row->requested_by_name,
+                'status' => (string) $row->status,
+                'review_note' => (string) $row->review_note,
+                'reviewed_by_name' => (string) $row->reviewed_by_name,
+                'reviewed_at' => $row->reviewed_at,
+                'created_at' => $row->created_at,
+                'product_status' => isset($row->inventory_status) ? (string) $row->inventory_status : '',
+            );
+        }
+
+        return $this->json(array('data' => $data));
+    }
+
+    public function storeStockRequest(Request $request)
+    {
+        if (!Schema::hasTable('botkeeping_stock_requests')) {
+            return $this->json(['message' => 'Stock request table is missing. Run php artisan migrate in Botkeeping.'], 409);
+        }
+
+        $auth = $this->firebaseAdmin($request, ['farm_operator']);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'product_id' => 'required|integer|min:1',
+            'quantity' => 'required|integer|min:1|max:1000000',
+            'batch_code' => 'max:50',
+            'expiry_date' => 'date',
+            'batch_note' => 'max:255',
+            'requested_by_name' => 'max:255',
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => 'Check the stock request details and try again.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $product = Product::find((int) $request->input('product_id'));
+        if (!$product) {
+            return $this->json(['message' => 'Product not found.'], 404);
+        }
+        if ((string) $product->inventory_status !== 'Active') {
+            return $this->json(['message' => 'Stock requests can only be sent for active products.'], 422);
+        }
+
+        $now = date('Y-m-d H:i:s');
+        DB::table('botkeeping_stock_requests')->insert([
+            'product_id' => (int) $product->id,
+            'product_name' => (string) $product->name,
+            'quantity' => (int) $request->input('quantity'),
+            'batch_code' => trim((string) $request->input('batch_code', '')) ?: null,
+            'expiry_date' => $request->input('expiry_date') ?: null,
+            'batch_note' => trim((string) $request->input('batch_note', '')) ?: null,
+            'requested_by_uid' => isset($auth['uid']) ? (string) $auth['uid'] : null,
+            'requested_by_name' => trim((string) $request->input('requested_by_name', '')) ?: null,
+            'status' => 'pending',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        return $this->json(['message' => 'Stock request sent to Botkeeping for approval.'], 201);
+    }
+
     private function json($data, $status = 200)
     {
         return response()->json($data, $status)
