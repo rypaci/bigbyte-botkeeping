@@ -72,6 +72,7 @@
                     <th align="center">Profit</th>
                     <th align="center">Total Profit</th>
                     <th align="center">Stocks Remaining</th>
+                    <th align="center">Variant Stock</th>
                     <th align="center">Out of Stock Threshold</th>
                     <th align="center">SKU</th>
                     <th align="center">Inventory Active/Inactive</th>
@@ -95,6 +96,25 @@
                     <td align="right">{{ number_format($value->price - $value->cost_price, 2) }}</td>
                     <td align="right">{{ number_format($value->sold_qty * ($value->price - $value->cost_price), 2) }}</td>
                     <td width="100" align="right">@if($stock_qty_left <= $value->stock_threshold) <span style="color: red; font-weight: bold;">{{ number_format($stock_qty_left) }}</span> @else {{ number_format($stock_qty_left) }} @endif</td>
+                    <td>
+                        @if(!empty($value->has_variants))
+                            @if(!empty($variantStockByProduct[$value->pro_id]))
+                                @foreach($variantStockByProduct[$value->pro_id] as $variant)
+                                    <div>
+                                        <strong>{{ $variant->variant_name }}</strong>
+                                        — {{ number_format($variant->stock_qty) }} in stock
+                                        @if($variant->price_override !== null)
+                                            · &#8369;{{ number_format($variant->price_override, 2) }}
+                                        @endif
+                                    </div>
+                                @endforeach
+                            @else
+                                <span class="text-muted">No size options configured</span>
+                            @endif
+                        @else
+                            <span class="text-muted">—</span>
+                        @endif
+                    </td>
                     <td width="100" align="right">{!! Form::text('stock_threshold', $value->stock_threshold, ['class' => 'form-control',]) !!}</td>
                     <td width="100" align="right">{!! Form::text('sr_priority', $value->sr_priority, ['class' => 'form-control',]) !!}</td>
                     <td width="100" align="center">{{$value->inventory_status}}</td>

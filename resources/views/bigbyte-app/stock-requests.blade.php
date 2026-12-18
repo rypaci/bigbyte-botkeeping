@@ -92,9 +92,22 @@
                                                 $label = $status === 'approved' ? 'success' : ($status === 'rejected' ? 'danger' : 'warning');
                                                 $productStatus = isset($req->inventory_status) ? (string) $req->inventory_status : '';
                                                 $canApprove = $status === 'pending' && $productStatus === 'Active';
+                                                $requestedAt = !empty($req->created_at)
+                                                    ? \Carbon\Carbon::parse($req->created_at, 'Asia/Manila')
+                                                    : null;
+                                                $reviewedAt = !empty($req->reviewed_at)
+                                                    ? \Carbon\Carbon::parse($req->reviewed_at, 'Asia/Manila')
+                                                    : null;
                                             ?>
                                             <tr>
-                                                <td><small class="text-muted">{{ $req->created_at }}</small></td>
+                                                <td>
+                                                    @if($requestedAt)
+                                                        {{ $requestedAt->format('M d, Y') }}<br>
+                                                        <small class="text-muted">{{ $requestedAt->format('h:i A') }}</small>
+                                                    @else
+                                                        <span class="text-muted">-</span>
+                                                    @endif
+                                                </td>
                                                 <td>
                                                     <strong>{{ $req->product_name }}</strong>
                                                     @if($productStatus !== '')
@@ -117,8 +130,8 @@
                                                     @else
                                                         <span class="text-muted">-</span>
                                                     @endif
-                                                    @if(!empty($req->reviewed_at))
-                                                        <br><small class="text-muted">{{ $req->reviewed_at }}</small>
+                                                    @if($reviewedAt)
+                                                        <br><small class="text-muted">{{ $reviewedAt->format('M d, Y') }}<br>{{ $reviewedAt->format('h:i A') }}</small>
                                                     @endif
                                                 </td>
                                                 @if($box['showActions'])
@@ -148,6 +161,75 @@
                         @endif
                     </div>
                 </div>
+                @if($box['title'] === 'Approved Requests')
+                    <div class="box box-info">
+                        <div class="box-header with-border">
+                            <h3 class="box-title">Added by Admin</h3>
+                            @if($adminStockHistoryReady)
+                                <span class="label label-info">{{ number_format($adminStockAdditions->total()) }}</span>
+                            @endif
+                        </div>
+                        <div class="box-body">
+                            @if(!$adminStockHistoryReady)
+                                <div class="alert alert-warning" style="margin-bottom: 0;">
+                                    Admin stock history is not configured yet. Run <code>php artisan migrate</code> in Botkeeping.
+                                </div>
+                            @elseif($adminStockAdditions->count() === 0)
+                                <div class="text-center" style="padding: 24px 15px;">
+                                    <i class="fa fa-cubes" style="font-size: 30px; color: #9aa4af;"></i>
+                                    <h4>No direct admin stock additions yet</h4>
+                                    <p class="text-muted">Stock added directly by an admin or branch manager will appear here.</p>
+                                </div>
+                            @else
+                                <div class="table-responsive">
+                                    <table class="table table-bordered table-striped table-hover">
+                                        <thead>
+                                            <tr>
+                                                <th>Added</th>
+                                                <th>Product</th>
+                                                <th class="text-right">Qty</th>
+                                                <th>Batch / Note</th>
+                                                <th>Added by</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach($adminStockAdditions as $addition)
+                                                <tr>
+                                                    <td>
+                                                        {{ \Carbon\Carbon::parse($addition->received_date, 'Asia/Manila')->format('M d, Y') }}
+                                                        @if(!empty($addition->created_at))
+                                                            <br><small class="text-muted">{{ \Carbon\Carbon::parse($addition->created_at, 'Asia/Manila')->format('h:i A') }}</small>
+                                                        @endif
+                                                    </td>
+                                                    <td>
+                                                        <strong>{{ $addition->product_name }}</strong>
+                                                        @if(!empty($addition->variant_name))
+                                                            <br><small class="text-muted">Variant: {{ $addition->variant_name }}</small>
+                                                        @endif
+                                                    </td>
+                                                    <td class="text-right">{{ number_format((int) $addition->original_qty) }}</td>
+                                                    <td>
+                                                        @if(!empty($addition->batch_code))<div><small>Batch: {{ $addition->batch_code }}</small></div>@endif
+                                                        @if(!empty($addition->expiry_date))<div><small>Expiry: {{ $addition->expiry_date }}</small></div>@endif
+                                                        @if(!empty($addition->note))<div><small class="text-muted">{{ $addition->note }}</small></div>@endif
+                                                        @if(empty($addition->batch_code) && empty($addition->expiry_date) && empty($addition->note))
+                                                            <span class="text-muted">-</span>
+                                                        @endif
+                                                    </td>
+                                                    <td>
+                                                        {{ $addition->added_by_name ?: ucwords(str_replace('_', ' ', $addition->added_by_role)) }}
+                                                        <br><small class="text-muted">{{ ucwords(str_replace('_', ' ', $addition->added_by_role)) }}</small>
+                                                    </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div class="text-center">{!! $adminStockAdditions->render() !!}</div>
+                            @endif
+                        </div>
+                    </div>
+                @endif
             @endforeach
         @endif
     </section>

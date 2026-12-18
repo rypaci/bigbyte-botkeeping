@@ -10,6 +10,7 @@ use App\Inventory;
 use App\ProductBatch;
 use App\AllImages;
 use DateTime;
+use Auth;
 use DB;
 use File;
 use Illuminate\Support\Facades\Schema;
@@ -95,6 +96,17 @@ class ProductController extends Controller
         $addToInventory->added_qty = $request->added_qty;
         $addToInventory->date = $currDate;
         $addToInventory->save();
+
+        $initialQty = (int) $request->input('added_qty', 0);
+        if ($initialQty > 0 && Schema::hasTable('product_batches')) {
+            ProductBatch::create(array_merge([
+                'product_id' => $latestId,
+                'inventory_id' => $addToInventory->id,
+                'batch_code' => 'B-' . str_pad($addToInventory->id, 3, '0', STR_PAD_LEFT),
+                'original_qty' => $initialQty,
+                'received_date' => $currDate,
+            ], $this->stockAuditAttributes(Auth::user())));
+        }
         
         if($request->hasfile('filename'))
         {
@@ -254,8 +266,9 @@ class ProductController extends Controller
         }
 
         $currDate = date('Y-m-d');
+        $user = Auth::user();
 
-        DB::transaction(function() use ($request, $proId, $batchCode, $currDate){
+        DB::transaction(function() use ($request, $proId, $batchCode, $currDate, $user){
 
             $inventory = new Inventory();
             $inventory->pro_id = $proId;
@@ -263,7 +276,7 @@ class ProductController extends Controller
             $inventory->date = $currDate;
             $inventory->save();
 
-            $batch = ProductBatch::create([
+            $batchData = [
                 'product_id' => $proId,
                 'inventory_id' => $inventory->id,
                 'batch_code' => $batchCode !== '' ? $batchCode : 'pending',
@@ -271,7 +284,11 @@ class ProductController extends Controller
                 'expiry_date' => $request->expiry_date ?: null,
                 'received_date' => $currDate,
                 'note' => $request->batch_note ?: null,
-            ]);
+            ];
+            $batch = ProductBatch::create(array_merge(
+                $batchData,
+                $this->stockAuditAttributes($user)
+            ));
 
             if($batchCode === ''){
                 $batch->batch_code = 'B-'.str_pad($batch->id, 3, '0', STR_PAD_LEFT);
@@ -292,6 +309,17 @@ class ProductController extends Controller
         $addToInventory->added_qty = $request->added_qty;
         $addToInventory->date = $date;
         $addToInventory->save();
+
+        $quantity = (int) $request->input('added_qty', 0);
+        if ($quantity > 0 && Schema::hasTable('product_batches')) {
+            ProductBatch::create(array_merge([
+                'product_id' => (int) $request->pro_id,
+                'inventory_id' => $addToInventory->id,
+                'batch_code' => 'B-' . str_pad($addToInventory->id, 3, '0', STR_PAD_LEFT),
+                'original_qty' => $quantity,
+                'received_date' => $date,
+            ], $this->stockAuditAttributes(Auth::user())));
+        }
         
         return redirect()->back()->with('success','Stock is added successfully');
     }
@@ -513,5 +541,25 @@ class ProductController extends Controller
 
         return redirect()->route('product.index')
             ->with('success','Image is added successfully');
+    }
+
+    private function stockAuditAttributes($user)
+    {
+        $attributes = [];
+        if (Schema::hasColumn('product_batches', 'added_by_name')) {
+            $attributes['added_by_name'] = $user && isset($user->name) && trim((string) $user->name) !== ''
+                ? trim((string) $user->name)
+                : null;
+        }
+        if (Schema::hasColumn('product_batches', 'added_by_role')) {
+            $attributes['added_by_role'] = $user && isset($user->role)
+                ? (string) $user->role
+                : null;
+        }
+        if (Schema::hasColumn('product_batches', 'added_by_uid')) {
+            $attributes['added_by_uid'] = $user ? (string) $user->id : null;
+        }
+
+        return $attributes;
     }
 }

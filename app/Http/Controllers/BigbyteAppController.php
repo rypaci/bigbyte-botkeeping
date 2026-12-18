@@ -32,11 +32,14 @@ class BigbyteAppController extends Controller
     {
         $user = Auth::user();
         $canDeleteCompletedOrders = $user && isset($user->role) && $user->role === 'admin';
+        $canOverrideOrderPrices = $user && isset($user->role) && in_array($user->role, ['admin', 'branch_manager'], true);
         try {
             $tablesReady = $this->orderHistorySchemaReady();
         } catch (\Exception $error) {
             return $this->orderPageFailure('order-history schema check', $error);
         }
+        $canOverrideOrderPrices = $canOverrideOrderPrices && $tablesReady &&
+            Schema::hasColumn('botkeeping_orders', 'price_override');
         $pendingOrders = null;
         $ongoingOrders = null;
         $completedOrders = null;
@@ -103,6 +106,7 @@ class BigbyteAppController extends Controller
             'completedOrders',
             'itemsByOrder',
             'canDeleteCompletedOrders',
+            'canOverrideOrderPrices',
             'ordersLoadError'
         ));
     }
@@ -365,6 +369,8 @@ class BigbyteAppController extends Controller
         $pendingCount = 0;
         $approvedCount = 0;
         $rejectedCount = 0;
+        $adminStockHistoryReady = false;
+        $adminStockAdditions = null;
         if ($tablesReady) {
             try {
                 $pendingRequests = DB::table('botkeeping_stock_requests as sr')
@@ -398,7 +404,38 @@ class BigbyteAppController extends Controller
             }
         }
 
-        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'pendingRequests', 'approvedRequests', 'rejectedRequests', 'requestsLoadError', 'pendingCount', 'approvedCount', 'rejectedCount'), 'stock requests rendering');
+        if ($tablesReady) {
+            try {
+                $adminStockHistoryReady = Schema::hasTable('product_batches') &&
+                    Schema::hasColumn('product_batches', 'added_by_role');
+                if ($adminStockHistoryReady) {
+                    $adminStockQuery = DB::table('product_batches as pb')
+                        ->join('products as p', 'p.id', '=', 'pb.product_id')
+                        ->select(
+                            'pb.id', 'pb.original_qty', 'pb.batch_code', 'pb.expiry_date',
+                            'pb.note', 'pb.received_date', 'pb.created_at', 'pb.added_by_name',
+                            'pb.added_by_role', 'p.name as product_name'
+                        )
+                        ->whereIn('pb.added_by_role', ['admin', 'branch_manager']);
+                    if (Schema::hasTable('product_variants') &&
+                        Schema::hasColumn('product_batches', 'variant_id')) {
+                        $adminStockQuery->leftJoin('product_variants as pv', 'pv.id', '=', 'pb.variant_id')
+                            ->addSelect('pv.variant_name');
+                    } else {
+                        $adminStockQuery->addSelect(DB::raw('NULL as variant_name'));
+                    }
+                    $adminStockAdditions = $adminStockQuery
+                        ->orderBy('pb.created_at', 'desc')
+                        ->paginate(25, ['*'], 'adminStockPage');
+                }
+            } catch (\Exception $error) {
+                Log::error('Bigbyte app admin stock history could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
+                $adminStockHistoryReady = false;
+                $adminStockAdditions = null;
+            }
+        }
+
+        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'pendingRequests', 'approvedRequests', 'rejectedRequests', 'requestsLoadError', 'pendingCount', 'approvedCount', 'rejectedCount', 'adminStockHistoryReady', 'adminStockAdditions'), 'stock requests rendering');
     }
 
     public function approveStockRequest($id)
@@ -625,6 +662,70 @@ class BigbyteAppController extends Controller
 
         return redirect('bigbyte-app/order-history')
             ->with('success', 'Order #' . $order->order_number . ' was cancelled.');
+    }
+
+    public function overrideOrderPrice(\Illuminate\Http\Request $request, $orderId)
+    {
+        $user = Auth::user();
+        if (!$user || !isset($user->role) || !in_array($user->role, ['admin', 'branch_manager'], true)) {
+            abort(403);
+        }
+
+        if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $orderId) ||
+            !Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasTable('botkeeping_order_items') ||
+            !Schema::hasColumn('botkeeping_orders', 'price_override')) {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'Price override is not available. Confirm the order migrations are applied.');
+        }
+
+        $value = trim((string) $request->input('override_total', ''));
+        if ($value !== '' && (!is_numeric($value) || (float) $value < 0 || (float) $value > 9999999999.99)) {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'Enter a valid non-negative price, or leave it blank to use the item total.');
+        }
+
+        try {
+            $result = DB::transaction(function () use ($orderId, $value) {
+                $order = DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->lockForUpdate()
+                    ->first();
+                if (!$order) {
+                    throw new \RuntimeException('Order not found.');
+                }
+                if (!in_array($order->status, ['approved', 'item_photo_sent'], true)) {
+                    throw new \RuntimeException('The order total can only be changed before payment begins.');
+                }
+
+                $baseTotal = round((float) DB::table('botkeeping_order_items')
+                    ->where('firestore_order_id', $orderId)
+                    ->sum('line_total'), 2);
+                $override = $value === '' ? null : round((float) $value, 2);
+                $total = $override === null ? $baseTotal : $override;
+
+                DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->update([
+                        'total' => $total,
+                        'price_override' => $override,
+                        'updated_at' => date('Y-m-d H:i:s'),
+                    ]);
+
+                return ['total' => $total, 'overridden' => $override !== null];
+            });
+        } catch (\RuntimeException $error) {
+            return redirect('bigbyte-app/order-history')->with('error', $error->getMessage());
+        } catch (\Exception $error) {
+            Log::error('Bigbyte app order price override failed: ' . $error->getMessage());
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'The order total could not be updated. Refresh and try again.');
+        }
+
+        return redirect('bigbyte-app/order-history')->with(
+            'success',
+            $result['overridden'] ? 'Order total updated.' : 'Price override cleared; the item total is restored.'
+        );
     }
 
     public function deleteCompletedOrder($orderId)

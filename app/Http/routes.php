@@ -53,6 +53,15 @@ Route::get('api/v1/stock-requests', 'Api\\InventoryApiController@listStockReques
     ->middleware('throttle:60,1');
 Route::post('api/v1/stock-requests', 'Api\\InventoryApiController@storeStockRequest')
     ->middleware('throttle:30,1');
+Route::options('api/v1/stock-requests/{id}/review', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('id', '[0-9]+');
+Route::post('api/v1/stock-requests/{id}/review', 'Api\\InventoryApiController@reviewStockRequest')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')
@@ -66,6 +75,12 @@ Route::options('api/v1/orders/{orderId}/delivered', function ($orderId) {
         ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
 });
 Route::options('api/v1/orders/{orderId}/status', function ($orderId) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}');
+Route::options('api/v1/orders/{orderId}/price-override', function ($orderId) {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
@@ -93,6 +108,9 @@ Route::delete('api/v1/orders/{orderId}', 'Api\\InventoryApiController@deleteComp
 Route::post('api/v1/orders/{orderId}/status', 'Api\\InventoryApiController@syncOrderStatus')
     ->where('orderId', '[A-Za-z0-9_-]{1,64}')
     ->middleware('throttle:60,1');
+Route::post('api/v1/orders/{orderId}/price-override', 'Api\\InventoryApiController@overrideOrderPrice')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
+    ->middleware('throttle:30,1');
 Route::post('api/v1/orders/{orderId}/delivered', 'Api\\InventoryApiController@deductDeliveredOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}/photo', function ($orderId) {
@@ -257,6 +275,8 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::get('bigbyte-app/order-history/{orderId}/photo/{kind}', 'BigbyteAppController@orderPhoto')
         ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'delivery_quote|delivery_payment']);
+    Route::post('bigbyte-app/order-history/{orderId}/price-override', 'BigbyteAppController@overrideOrderPrice')
+        ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::post('bigbyte-app/order-history/{orderId}/cancel', 'BigbyteAppController@cancelOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::post('bigbyte-app/order-history/{orderId}/delete', 'BigbyteAppController@deleteCompletedOrder')
