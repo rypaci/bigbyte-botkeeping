@@ -26,8 +26,10 @@
         @else
             <div class="box box-primary">
                 <div class="box-header with-border">
-                    <h3 class="box-title">Requests</h3>
-                    <span class="label label-primary">{{ number_format($requests->total()) }}</span>
+                    <h3 class="box-title">Pending Requests</h3>
+                    <span class="label label-warning">{{ number_format($pendingCount) }}</span>
+                    <span class="label label-success">Approved {{ number_format($approvedCount) }}</span>
+                    <span class="label label-danger">Rejected {{ number_format($rejectedCount) }}</span>
                 </div>
                 <div class="box-body">
                     @if($requests->count() === 0)
