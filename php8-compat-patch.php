@@ -109,6 +109,11 @@ $patches = [
         'search'  => "            return \$data;\n        }\n\n        \$keys = array_keys(\$data);\n        sort(\$keys);\n\n        if (self::\$fileKeys != \$keys || !isset(\$data['name'])",
         'replace' => "            return \$data;\n        }\n\n        // PHP 8.1+ adds a 'full_path' key to \$_FILES entries\n        unset(\$data['full_path']);\n\n        \$keys = array_keys(\$data);\n        sort(\$keys);\n\n        if (self::\$fileKeys != \$keys || !isset(\$data['name'])",
     ],
+    [
+        'file'    => $fw . '/Database/Query/Processors/MySqlProcessor.php',
+        'search'  => "    public function processColumnListing(\$results)\n    {\n        \$mapping = function (\$r) {\n            \$r = (object) \$r;\n\n            return \$r->column_name;\n        };\n\n        return array_map(\$mapping, \$results);\n    }",
+        'replace' => "    public function processColumnListing(\$results)\n    {\n        \$mapping = function (\$r) {\n            \$r = (object) \$r;\n\n            if (isset(\$r->column_name)) {\n                return \$r->column_name;\n            }\n\n            if (isset(\$r->COLUMN_NAME)) {\n                return \$r->COLUMN_NAME;\n            }\n\n            foreach (\$r as \$value) {\n                return \$value;\n            }\n\n            return null;\n        };\n\n        return array_map(\$mapping, \$results);\n    }",
+    ],
 ];
 
 $checkOnly = in_array('--check', $argv, true);
