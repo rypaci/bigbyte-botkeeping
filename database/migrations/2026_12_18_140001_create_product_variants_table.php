@@ -16,7 +16,8 @@ class CreateProductVariantsTable extends Migration
             $table->unsignedInteger('stock_qty')->default(0);
             $table->timestamps();
 
-            $table->foreign('product_id')->references('id')->on('products')->onDelete('cascade');
+            // The legacy products table is not consistently FK-openable on
+            // deployment. Product ownership is enforced by the API instead.
             $table->unique(['product_id', 'variant_name']);
             $table->index('product_id');
         });

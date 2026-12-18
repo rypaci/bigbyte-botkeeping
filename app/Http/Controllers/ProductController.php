@@ -405,6 +405,10 @@ class ProductController extends Controller
                 ->delete();
         }
 
+        if (Schema::hasTable('product_variants')) {
+            DB::table('product_variants')->where('product_id', $id)->delete();
+        }
+
         Product::find($id)->delete();
 
         $images = AllImages::where('foreign_id', $id)
