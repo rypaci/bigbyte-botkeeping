@@ -265,10 +265,6 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
     Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
 
-    Route::get('bigbyte-app/stock-requests', 'BigbyteAppController@stockRequests');
-    Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
-    Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
-
     Route::resource('service-list', 'ServiceCRUDController');
 
     Route::resource('sub-account-type', 'SubAccountTypeController');
