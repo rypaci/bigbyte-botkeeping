@@ -12,7 +12,7 @@ class ProductBatch extends Model
 
     protected $table = 'product_batches';
 
-    public $fillable = ['product_id', 'inventory_id', 'batch_code', 'original_qty', 'expiry_date', 'mfg_date', 'received_date', 'note'];
+    public $fillable = ['product_id', 'variant_id', 'inventory_id', 'batch_code', 'original_qty', 'expiry_date', 'mfg_date', 'received_date', 'note', 'added_by_name', 'added_by_role', 'added_by_uid'];
 
     public static function warningDate()
     {

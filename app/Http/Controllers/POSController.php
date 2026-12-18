@@ -554,6 +554,21 @@ class POSController extends Controller
         ->orderBy('prod.sr_priority', 'ASC')
         ->paginate(10);
 
+        $variantStockByProduct = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('product_variants') && $invData->count()) {
+            $productIds = [];
+            foreach ($invData as $inventoryItem) {
+                $productIds[] = $inventoryItem->pro_id;
+            }
+            $variants = DB::table('product_variants')
+                ->whereIn('product_id', $productIds)
+                ->orderBy('variant_name', 'ASC')
+                ->get();
+            foreach ($variants as $variant) {
+                $variantStockByProduct[$variant->product_id][] = $variant;
+            }
+        }
+
         $overAlltotal  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
         ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
@@ -577,6 +592,7 @@ class POSController extends Controller
         // dd($overall_total_profit);
         return view('point-of-sale.inventory', compact(
             'invData',
+            'variantStockByProduct',
             // 'inventory_status',
             'search_products',
             'total_cost_price',

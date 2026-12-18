@@ -5,7 +5,45 @@
 @endsection
 
 @section('content')
-<div class="content-wrapper">
+<style>
+    .bigbyte-order-history .orders-table-responsive {
+        width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .bigbyte-order-history .bigbyte-orders-table {
+        width: 100%;
+        min-width: 1205px;
+        table-layout: fixed;
+        margin-bottom: 0;
+    }
+
+    .bigbyte-order-history .bigbyte-orders-table th,
+    .bigbyte-order-history .bigbyte-orders-table td {
+        vertical-align: top;
+        overflow-wrap: anywhere;
+    }
+
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(1) { width: 110px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(2) { width: 175px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(3) { width: 185px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(4) { width: 110px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(5) { width: 135px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(6) { width: 95px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(7) { width: 175px; }
+    .bigbyte-order-history .bigbyte-orders-table th:nth-child(8) { width: 220px; }
+
+    .bigbyte-order-history .bigbyte-orders-table td:first-child strong {
+        white-space: nowrap;
+    }
+
+    .bigbyte-order-history .bigbyte-orders-table td:first-child small {
+        display: inline-block;
+    }
+</style>
+<div class="content-wrapper bigbyte-order-history">
     <section class="content-header">
         <h1>Orders</h1>
         <p>Customer and subscriber app orders plus walk-in sales recorded by farm operators.</p>
@@ -58,7 +96,7 @@
                             <p class="text-muted">Orders being processed by the farm operator will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $ongoingOrders, 'showCancel' => true, 'showDelete' => false])
+                        @include('bigbyte-app._orders-table', ['orders' => $ongoingOrders, 'showCancel' => true, 'showDelete' => false, 'showOverride' => $canOverrideOrderPrices])
                     @endif
                 </div>
             </div>

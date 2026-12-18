@@ -1,5 +1,5 @@
-<div class="table-responsive">
-    <table class="table table-bordered table-striped table-hover">
+<div class="table-responsive orders-table-responsive">
+    <table class="table table-bordered table-striped table-hover bigbyte-orders-table">
         <thead>
             <tr>
                 <th>Order</th>
@@ -18,6 +18,12 @@
                     $status = isset($order->status) && $order->status !== ''
                         ? strtolower((string) $order->status)
                         : 'unknown';
+                    $baseTotal = 0;
+                    if (isset($itemsByOrder[$order->firestore_order_id])) {
+                        foreach ($itemsByOrder[$order->firestore_order_id] as $orderItem) {
+                            $baseTotal += (float) $orderItem->line_total;
+                        }
+                    }
                     $fulfillment = isset($order->fulfillment)
                         ? strtolower((string) $order->fulfillment)
                         : '';
@@ -69,7 +75,11 @@
                     <td>
                         <strong>#{{ $orderNumber }}</strong><br>
                         <small class="text-muted">
-                            {{ $orderedAt ? $orderedAt->format('M d, Y h:i A') : 'Date unavailable' }}
+                            @if($orderedAt)
+                                {{ $orderedAt->format('M d, Y') }}<br>{{ $orderedAt->format('h:i A') }}
+                            @else
+                                Date unavailable
+                            @endif
                         </small>
                     </td>
                     <td>
@@ -103,7 +113,12 @@
                             <br><small class="text-muted">Delivery: &#8369;{{ number_format($order->delivery_fee_amount, 2) }}</small>
                         @endif
                     </td>
-                    <td class="text-right">&#8369;{{ number_format(isset($order->total) ? (float) $order->total : 0, 2) }}</td>
+                    <td class="text-right">
+                        &#8369;{{ number_format(isset($order->total) ? (float) $order->total : 0, 2) }}
+                        @if(isset($order->price_override) && $order->price_override !== null)
+                            <br><small class="text-muted">Price overridden</small>
+                        @endif
+                    </td>
                     <td>
                         <span class="label label-{{ $statusClass }}">
                             {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}
@@ -111,6 +126,18 @@
                     </td>
                     <td style="white-space: nowrap;">
                         <div role="group" aria-label="Order actions" style="display: inline-flex; align-items: center; gap: 4px;">
+                            @if(isset($showOverride) && $showOverride && in_array($status, ['approved', 'item_photo_sent'], true))
+                                <form method="POST"
+                                      action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override') }}"
+                                      style="display: inline-block; margin: 0;"
+                                      onsubmit="var value = window.prompt('Item total: PHP {{ number_format($baseTotal, 2, '.', '') }}. Enter an override total, or leave blank to use the item total.', '{{ isset($order->price_override) && $order->price_override !== null ? number_format((float) $order->price_override, 2, '.', '') : '' }}'); if (value === null) { return false; } this.elements.override_total.value = value.trim(); return true;">
+                                    {{ csrf_field() }}
+                                    <input type="hidden" name="override_total" value="">
+                                    <button type="submit" class="btn btn-primary btn-xs" title="Override order total">
+                                        <i class="fa fa-pencil"></i> Override
+                                    </button>
+                                </form>
+                            @endif
                             <a class="btn btn-info btn-xs"
                                href="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id)) }}"
                                title="View order">
