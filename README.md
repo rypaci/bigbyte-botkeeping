@@ -409,4 +409,24 @@ clean tree.
 If that symptom ever returns, the cause is the same: a migration applied by hand without
 being recorded. Record it rather than editing the migration.
 
+### Bigbyte App — Stock Requests
+
+`bigbyte-app/stock-requests` lists farm-operator stock requests and lets an admin approve
+or reject them. Approving adds the requested quantity to Botkeeping inventory and creates
+a `product_batches` row; rejecting just flips the request status.
+
+Route wiring (`app/Http/routes.php`):
+
+- `GET  bigbyte-app/stock-requests`        → `BigbyteAppController@stockRequests`
+- `POST bigbyte-app/stock-requests/{id}/approve`  → `BigbyteAppController@approveStockRequest`
+- `POST bigbyte-app/stock-requests/{id}/reject`   → `BigbyteAppController@rejectStockRequest`
+
+The table is created by migration
+`2026_12_18_120000_create_botkeeping_stock_requests_table`. Deploys never run migrations,
+so run the **Migrate** workflow after the deploy ships the migration files, otherwise the
+page shows "The stock request table is missing."
+
+The sidebar (`resources/views/_includes/sidebar.blade.php`) has "Orders" and "Stock Requests"
+items under the **Bigbyte App** treeview (the "App Orders" tab was removed).
+
 ---
