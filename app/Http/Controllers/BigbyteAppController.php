@@ -358,23 +358,39 @@ class BigbyteAppController extends Controller
             return $this->orderPageFailure('stock-requests schema check', $error);
         }
 
-        $requests = null;
+        $pendingRequests = null;
+        $approvedRequests = null;
+        $rejectedRequests = null;
         $requestsLoadError = false;
         $pendingCount = 0;
         $approvedCount = 0;
         $rejectedCount = 0;
         if ($tablesReady) {
             try {
-                $requests = DB::table('botkeeping_stock_requests as sr')
+                $pendingRequests = DB::table('botkeeping_stock_requests as sr')
                     ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
                     ->select('sr.*', 'p.inventory_status')
-                    ->orderByRaw("CASE WHEN sr.status = 'pending' THEN 0 WHEN sr.status = 'approved' THEN 1 ELSE 2 END")
+                    ->where('sr.status', 'pending')
                     ->orderBy('sr.created_at', 'desc')
-                    ->paginate(25, ['*'], 'stockReqPage');
+                    ->paginate(25, ['*'], 'pendingReqPage');
 
-                $pendingCount = DB::table('botkeeping_stock_requests')->where('status', 'pending')->count();
-                $approvedCount = DB::table('botkeeping_stock_requests')->where('status', 'approved')->count();
-                $rejectedCount = DB::table('botkeeping_stock_requests')->where('status', 'rejected')->count();
+                $approvedRequests = DB::table('botkeeping_stock_requests as sr')
+                    ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+                    ->select('sr.*', 'p.inventory_status')
+                    ->where('sr.status', 'approved')
+                    ->orderBy('sr.created_at', 'desc')
+                    ->paginate(25, ['*'], 'approvedReqPage');
+
+                $rejectedRequests = DB::table('botkeeping_stock_requests as sr')
+                    ->leftJoin('products as p', 'p.id', '=', 'sr.product_id')
+                    ->select('sr.*', 'p.inventory_status')
+                    ->where('sr.status', 'rejected')
+                    ->orderBy('sr.created_at', 'desc')
+                    ->paginate(25, ['*'], 'rejectedReqPage');
+
+                $pendingCount = $pendingRequests->total();
+                $approvedCount = $approvedRequests->total();
+                $rejectedCount = $rejectedRequests->total();
             } catch (\Exception $error) {
                 Log::error('Bigbyte app stock requests could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
                 $tablesReady = false;
@@ -382,7 +398,7 @@ class BigbyteAppController extends Controller
             }
         }
 
-        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'requests', 'requestsLoadError', 'pendingCount', 'approvedCount', 'rejectedCount'), 'stock requests rendering');
+        return $this->renderOrderPage('bigbyte-app.stock-requests', compact('tablesReady', 'pendingRequests', 'approvedRequests', 'rejectedRequests', 'requestsLoadError', 'pendingCount', 'approvedCount', 'rejectedCount'), 'stock requests rendering');
     }
 
     public function approveStockRequest($id)
