@@ -34,7 +34,7 @@ class BigbyteAppController extends Controller
         $canDeleteCompletedOrders = $user && isset($user->role) && $user->role === 'admin';
         try {
             $tablesReady = $this->orderHistorySchemaReady();
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure('order-history schema check', $error);
         }
         $pendingOrders = null;
@@ -87,7 +87,7 @@ class BigbyteAppController extends Controller
                         $itemsByOrder[$item->firestore_order_id][] = $item;
                     }
                 }
-            } catch (\Throwable $error) {
+            } catch (\Exception $error) {
                 Log::error(
                     'Bigbyte app order history could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString()
                 );
@@ -111,7 +111,7 @@ class BigbyteAppController extends Controller
     {
         try {
             $tablesReady = $this->orderHistorySchemaReady();
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure('app-orders schema check', $error);
         }
         $pendingOrders = null;
@@ -146,7 +146,7 @@ class BigbyteAppController extends Controller
                         $itemsByOrder[$item->firestore_order_id][] = $item;
                     }
                 }
-            } catch (\Throwable $error) {
+            } catch (\Exception $error) {
                 Log::error(
                     'Bigbyte app pending orders could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString()
                 );
@@ -167,7 +167,7 @@ class BigbyteAppController extends Controller
     {
         try {
             $tablesReady = $this->orderHistorySchemaReady();
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure('order-detail schema check', $error);
         }
         if (!$tablesReady) {
@@ -178,7 +178,7 @@ class BigbyteAppController extends Controller
             $order = DB::table('botkeeping_orders')
                 ->where('firestore_order_id', $orderId)
                 ->first();
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure('order-detail query', $error);
         }
         if (!$order) {
@@ -193,7 +193,7 @@ class BigbyteAppController extends Controller
                 $itemsQuery->orderBy('id', 'asc');
             }
             $items = $itemsQuery->get();
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure('order-detail items query', $error);
         }
         foreach ($items as $item) {
@@ -203,16 +203,16 @@ class BigbyteAppController extends Controller
         return $this->renderOrderPage('bigbyte-app.order-show', compact('order', 'items'), 'order detail rendering');
     }
 
-    private function renderOrderPage($view, array $data, $context)
+    private function renderOrderPage($view, array $data, $context = 'order page rendering')
     {
         try {
             return response(view($view, $data)->render());
-        } catch (\Throwable $error) {
+        } catch (\Exception $error) {
             return $this->orderPageFailure($context, $error);
         }
     }
 
-    private function orderPageFailure($context, \Throwable $error)
+    private function orderPageFailure($context, \Exception $error)
     {
         $reference = 'order-page-' . date('Ymd-His') . '-' . substr(sha1(uniqid(mt_rand(), true)), 0, 8);
         Log::error(
