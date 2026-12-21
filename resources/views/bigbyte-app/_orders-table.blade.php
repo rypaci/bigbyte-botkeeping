@@ -8,8 +8,8 @@
                 <th>Fulfillment</th>
                 <th>Payment</th>
                 <th class="text-right">Total</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th style="min-width: 120px; padding-right: 16px;">Status</th>
+                <th style="min-width: 160px; padding-left: 18px;">Actions</th>
             </tr>
         </thead>
         <tbody>
@@ -46,6 +46,22 @@
                             $orderedAt = null;
                         }
                     }
+                    $bookingDate = null;
+                    if (isset($order->booking_date) && $order->booking_date !== '') {
+                        try {
+                            $bookingDate = \Carbon\Carbon::parse($order->booking_date, 'Asia/Manila');
+                        } catch (\Exception $error) {
+                            $bookingDate = null;
+                        }
+                    }
+                    $bookingTime = null;
+                    if (isset($order->booking_time) && $order->booking_time !== '') {
+                        try {
+                            $bookingTime = \Carbon\Carbon::parse($order->booking_time)->format('h:i A');
+                        } catch (\Exception $error) {
+                            $bookingTime = null;
+                        }
+                    }
                     $isCashPickup = $isPickup && $paymentMethod === 'cash';
                     $statusLabels = [
                         'submitted' => 'Pending farm operator confirmation',
@@ -79,6 +95,12 @@
                                 {{ $orderedAt->format('M d, Y') }}<br>{{ $orderedAt->format('h:i A') }}
                             @else
                                 Date unavailable
+                            @endif
+                            @if($bookingDate)
+                                <br><span class="label label-success" style="display: inline-block; margin-top: 4px; padding: 2px 4px; font-size: 9px; line-height: 1.35; max-width: 100%; box-sizing: border-box;">
+                                    <span style="display: block; white-space: nowrap;">Booked: {{ $bookingDate->format('M d, Y') }}</span>
+                                    @if($bookingTime)<span style="display: block; white-space: nowrap;">at {{ $bookingTime }}</span>@endif
+                                </span>
                             @endif
                         </small>
                     </td>
@@ -119,12 +141,12 @@
                             <br><small class="text-muted">Price overridden</small>
                         @endif
                     </td>
-                    <td>
-                        <span class="label label-{{ $statusClass }}">
+                    <td style="min-width: 105px; padding-right: 16px;">
+                        <span class="label label-{{ $statusClass }}" style="display: inline-block; max-width: 110px; white-space: normal; word-wrap: break-word; line-height: 1.3;">
                             {{ isset($statusLabels[$status]) ? $statusLabels[$status] : ucwords(str_replace('_', ' ', $status)) }}
                         </span>
                     </td>
-                    <td style="white-space: nowrap;">
+                    <td style="white-space: nowrap; min-width: 160px; padding-left: 18px; border-left: 1px solid #e5e5e5;">
                         <div role="group" aria-label="Order actions" style="display: inline-flex; align-items: center; gap: 4px;">
                             @if(isset($showOverride) && $showOverride && in_array($status, ['approved', 'item_photo_sent'], true))
                                 <form method="POST"

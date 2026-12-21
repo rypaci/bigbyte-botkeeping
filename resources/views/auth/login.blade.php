@@ -5,6 +5,9 @@
 
 @section('header_style_postload')
 <link rel="stylesheet" href="{{ url('/') }}/assets/plugins/iCheck/square/blue.css">
+<style>
+  .login-password-toggle { min-width: 42px; height: 34px; }
+</style>
 @endsection
 
 
@@ -38,8 +41,14 @@
       </div>
       
       <div class="form-group{{ $errors->has('password') ? ' has-error' : '' }} has-feedback">
-        <input type="password" class="form-control" placeholder="Password" name="password">
-        <span class="glyphicon glyphicon-lock form-control-feedback"></span>
+        <div class="input-group">
+          <input type="password" class="form-control" placeholder="Password" name="password" id="login-password">
+          <span class="input-group-btn">
+            <button type="button" class="btn btn-default login-password-toggle" aria-label="Show password" aria-pressed="false" title="Show password">
+              <span class="glyphicon glyphicon-eye-open" aria-hidden="true"></span>
+            </button>
+          </span>
+        </div>
         @if ($errors->has('password'))
             <span class="help-block">
                 <strong>{{ $errors->first('password') }}</strong>
@@ -80,6 +89,21 @@
       checkboxClass: 'icheckbox_square-blue',
       radioClass: 'iradio_square-blue',
       increaseArea: '20%' // optional
+    });
+
+    $('.login-password-toggle').on('click', function () {
+      var password = $('#login-password');
+      var showPassword = password.attr('type') === 'password';
+      var label = showPassword ? 'Hide password' : 'Show password';
+
+      password.attr('type', showPassword ? 'text' : 'password');
+      $(this)
+        .attr('aria-label', label)
+        .attr('aria-pressed', showPassword ? 'true' : 'false')
+        .attr('title', label)
+        .find('.glyphicon')
+        .toggleClass('glyphicon-eye-open', !showPassword)
+        .toggleClass('glyphicon-eye-close', showPassword);
     });
   });
 </script>

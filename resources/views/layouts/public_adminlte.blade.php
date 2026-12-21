@@ -14,6 +14,7 @@
 	@yield('header_style_preload')
 
     <link href="{{ asset('/assets/css/main.css')}}" rel="stylesheet" type="text/css" />
+    <link href="{{ asset('/assets/css/dm-sans.css')}}" rel="stylesheet" type="text/css" />
     <link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.css" />
     
 	@yield('header_style_postload')
