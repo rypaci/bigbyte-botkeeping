@@ -282,8 +282,12 @@ class InventoryApiController extends Controller
             $totals['total_profit'] += $sold * $unitProfit;
         }
 
+        // Allowlists, so a role added later does not see costs by default.
+        $canSeeCosts = in_array($auth['role'], ['admin', 'branch_manager', 'local_dev'], true);
+        $canSeeSuppliers = $canSeeCosts || $auth['role'] === 'farm_operator';
+
         $responseTotals = $totals;
-        if ($auth['role'] === 'farm_operator') {
+        if (!$canSeeCosts) {
             $responseTotals = [
                 'cost_price' => 0,
                 'selling_price' => 0,
@@ -292,6 +296,9 @@ class InventoryApiController extends Controller
             ];
             foreach ($data as &$productRow) {
                 unset($productRow['cost_price'], $productRow['profit'], $productRow['total_profit']);
+                if (!$canSeeSuppliers) {
+                    unset($productRow['vendor_id'], $productRow['supplier']);
+                }
             }
             unset($productRow);
         }
@@ -299,7 +306,7 @@ class InventoryApiController extends Controller
         return $this->json([
             'data' => $data,
             'totals' => $responseTotals,
-            'vendors' => $this->vendorOptions(),
+            'vendors' => $canSeeSuppliers ? $this->vendorOptions() : [],
         ]);
     }
 
