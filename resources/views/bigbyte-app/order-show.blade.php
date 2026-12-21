@@ -51,6 +51,22 @@
                             $orderedAt = null;
                         }
                     }
+                    $bookingDate = null;
+                    if (isset($order->booking_date) && $order->booking_date !== '') {
+                        try {
+                            $bookingDate = \Carbon\Carbon::parse($order->booking_date, 'Asia/Manila');
+                        } catch (\Exception $error) {
+                            $bookingDate = null;
+                        }
+                    }
+                    $bookingTime = null;
+                    if (isset($order->booking_time) && $order->booking_time !== '') {
+                        try {
+                            $bookingTime = \Carbon\Carbon::parse($order->booking_time)->format('h:i A');
+                        } catch (\Exception $error) {
+                            $bookingTime = null;
+                        }
+                    }
                     $isCashPickup = $isPickup && $paymentMethod === 'cash';
                     $statusLabels = [
                         'submitted' => 'Pending farm operator confirmation',
@@ -103,6 +119,14 @@
                             </span>
                         </p>
                         <p><strong>Ordered:</strong> {{ $orderedAt ? $orderedAt->format('M d, Y h:i A') : 'Date unavailable' }}</p>
+                        <p><strong>Booking:</strong>
+                            @if($bookingDate)
+                                <span class="label label-success">Confirmed</span>
+                                <span>for {{ $bookingDate->format('M d, Y') }}{{ $bookingTime ? ' at ' . $bookingTime : '' }}</span>
+                            @else
+                                <span class="text-muted">No booking requested</span>
+                            @endif
+                        </p>
                         <p><strong>Total:</strong> &#8369;{{ number_format(isset($order->total) ? (float) $order->total : 0, 2) }}</p>
                         @if(!empty($order->customer_note))
                             <p><strong>Customer note:</strong> {{ $order->customer_note }}</p>

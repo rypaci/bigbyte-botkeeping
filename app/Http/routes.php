@@ -28,6 +28,15 @@ Route::options('api/v1/inventory', function () {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
 });
+Route::options('api/v1/product-images/{id}', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+})->where('id', '[0-9]+');
+Route::get('api/v1/product-images/{id}', 'Api\\InventoryApiController@productImage')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:180,1');
 Route::get('api/v1/inventory', 'Api\\InventoryApiController@index')
     ->middleware('throttle:60,1');
 Route::options('api/v1/inventory/{id}', function ($id) {
@@ -61,6 +70,26 @@ Route::options('api/v1/stock-requests/{id}/review', function ($id) {
 })->where('id', '[0-9]+');
 Route::post('api/v1/stock-requests/{id}/review', 'Api\\InventoryApiController@reviewStockRequest')
     ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
+Route::options('api/v1/stock-requests/{id}/override', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('id', '[0-9]+');
+Route::post('api/v1/stock-requests/{id}/override', 'Api\\InventoryApiController@overrideStockRequest')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
+
+Route::options('api/v1/navigation-preferences', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+});
+Route::get('api/v1/navigation-preferences', 'Api\\InventoryApiController@getNavigationPreferences')
+    ->middleware('throttle:60,1');
+Route::put('api/v1/navigation-preferences', 'Api\\InventoryApiController@saveNavigationPreferences')
     ->middleware('throttle:60,1');
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
@@ -282,6 +311,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::post('bigbyte-app/order-history/{orderId}/delete', 'BigbyteAppController@deleteCompletedOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::get('bigbyte-app/stock-requests', 'BigbyteAppController@stockRequests');
+    Route::post('bigbyte-app/stock-requests/{id}/override', 'BigbyteAppController@overrideStockRequest')->where('id', '[0-9]+');
     Route::post('bigbyte-app/stock-requests/{id}/approve', 'BigbyteAppController@approveStockRequest')->where('id', '[0-9]+');
     Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
 

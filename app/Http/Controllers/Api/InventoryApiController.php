@@ -17,6 +17,122 @@ use Illuminate\Support\Facades\Validator;
 
 class InventoryApiController extends Controller
 {
+    private function navigationCatalogs()
+    {
+        return [
+            'admin' => ['admin.overview', 'admin.users', 'admin.modules', 'admin.roles', 'admin.inventory', 'admin.shop', 'admin.orders', 'admin.courses', 'admin.profile_settings'],
+            'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.courses', 'farm.profile_settings'],
+            'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.courses', 'branch.profile_settings'],
+            'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.profile_settings'],
+            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.courses', 'subscriber.profile_settings'],
+        ];
+    }
+
+    public function getNavigationPreferences(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request, array_keys($this->navigationCatalogs()));
+        if ($auth['status'] !== 200) {
+            return $this->navigationAuthError($auth);
+        }
+        $role = $this->navigationRequestRole($request, $auth, $request->query('role'));
+        if (!$role) return $this->json(['message' => 'The requested navigation role is invalid.'], 403);
+
+        $record = null;
+        DB::transaction(function () use ($auth, $role, &$record) {
+            $state = DB::table('botkeeping_navigation_role_states')->where('user_uid', $auth['uid'])->first();
+            if (!$state) {
+                DB::table('botkeeping_navigation_role_states')->insert([
+                    'user_uid' => $auth['uid'], 'current_role' => $role,
+                    'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+                return;
+            }
+            if ($state->current_role !== $role) {
+                DB::table('botkeeping_navigation_preferences')->where('user_uid', $auth['uid'])->delete();
+                DB::table('botkeeping_navigation_role_states')->where('user_uid', $auth['uid'])->update([
+                    'current_role' => $role, 'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+                return;
+            }
+            $record = DB::table('botkeeping_navigation_preferences')
+                ->where('user_uid', $auth['uid'])->where('role', $role)->first();
+        });
+
+        return $this->json(['data' => $record ? [
+            'pinned_items' => json_decode($record->pinned_items, true) ?: [],
+            'landing_page' => $record->landing_page,
+            'updated_at' => $record->updated_at,
+        ] : null]);
+    }
+
+    public function saveNavigationPreferences(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request, array_keys($this->navigationCatalogs()));
+        if ($auth['status'] !== 200) {
+            return $this->navigationAuthError($auth);
+        }
+        $role = $this->navigationRequestRole($request, $auth, $request->input('role'));
+        if (!$role) return $this->json(['message' => 'The requested navigation role is invalid.'], 403);
+
+        $pins = $request->input('pinned_items');
+        $landing = $request->input('landing_page');
+        $catalog = $this->navigationCatalogs()[$role];
+        $pinsAreStrings = is_array($pins) && count(array_filter($pins, 'is_string')) === count($pins);
+        if (!$pinsAreStrings || count($pins) < 1 || count($pins) > 5 ||
+            count($pins) !== count(array_unique($pins)) ||
+            count(array_filter($pins, function ($id) use ($catalog) { return !in_array($id, $catalog, true); })) > 0 ||
+            !is_string($landing) || !in_array($landing, $catalog, true)) {
+            return $this->json(['message' => 'Choose 1 to 5 unique navigation items and a valid landing page for this role.'], 422);
+        }
+
+        $now = date('Y-m-d H:i:s');
+        DB::transaction(function () use ($auth, $role, $pins, $landing, $now) {
+            $state = DB::table('botkeeping_navigation_role_states')->where('user_uid', $auth['uid'])->first();
+            if (!$state) {
+                DB::table('botkeeping_navigation_role_states')->insert([
+                    'user_uid' => $auth['uid'], 'current_role' => $role,
+                    'created_at' => $now, 'updated_at' => $now,
+                ]);
+            } elseif ($state->current_role !== $role) {
+                DB::table('botkeeping_navigation_preferences')->where('user_uid', $auth['uid'])->delete();
+                DB::table('botkeeping_navigation_role_states')->where('user_uid', $auth['uid'])->update([
+                    'current_role' => $role, 'updated_at' => $now,
+                ]);
+            }
+            $existing = DB::table('botkeeping_navigation_preferences')
+                ->where('user_uid', $auth['uid'])->where('role', $role)->first();
+            $values = ['pinned_items' => json_encode(array_values($pins)), 'landing_page' => $landing, 'updated_at' => $now];
+            if ($existing) {
+                DB::table('botkeeping_navigation_preferences')->where('id', $existing->id)->update($values);
+            } else {
+                $values['user_uid'] = $auth['uid'];
+                $values['role'] = $role;
+                $values['created_at'] = $now;
+                DB::table('botkeeping_navigation_preferences')->insert($values);
+            }
+        });
+
+        return $this->json(['message' => 'Navigation preferences saved.', 'data' => [
+            'pinned_items' => array_values($pins), 'landing_page' => $landing, 'updated_at' => $now,
+        ]]);
+    }
+
+    private function navigationAuthError(array $auth)
+    {
+        $status = $auth['status'] === 401 ? 401 : ($auth['status'] === 403 ? 403 : 503);
+        return $this->json(['message' => $auth['message'] ?? 'Could not verify the app account.'], $status);
+    }
+
+    private function navigationRequestRole(Request $request, array $auth, $requestedRole)
+    {
+        $roles = array_keys($this->navigationCatalogs());
+        if (!empty($auth['local_dev'])) {
+            return in_array($requestedRole, $roles, true) ? $requestedRole : null;
+        }
+        if ($requestedRole !== null && $requestedRole !== '' && $requestedRole !== $auth['role']) return null;
+        return in_array($auth['role'], $roles, true) ? $auth['role'] : null;
+    }
+
     /**
      * Return Botkeeping inventory to a signed-in Firebase administrator.
      * Firebase verifies the ID token and the caller's admin profile; this
@@ -90,15 +206,21 @@ class InventoryApiController extends Controller
                     (int) $recommendation->recommended_product_id;
             }
         }
-        $imageUrls = AllImages::where('keys', 'prod_img')
+        $imagesByProduct = AllImages::where('keys', 'prod_img')
             ->whereIn('foreign_id', $productIds)
             ->orderBy('id', 'ASC')
             ->get()
-            ->groupBy('foreign_id')
-            ->map(function ($images) {
-                $imageName = $images->first()->image_name;
-                return $imageName ? url('public/uploads/images/' . $imageName) : null;
-            });
+            ->groupBy('foreign_id');
+        $variantsByProduct = [];
+        if (Schema::hasTable('product_variants') && !empty($productIds)) {
+            $variantRows = DB::table('product_variants')
+                ->whereIn('product_id', $productIds)
+                ->orderBy('variant_name', 'ASC')
+                ->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty']);
+            foreach ($variantRows as $variant) {
+                $variantsByProduct[$variant->product_id][] = $variant;
+            }
+        }
 
         $data = [];
         $totals = [
@@ -115,6 +237,14 @@ class InventoryApiController extends Controller
             $sold = (int) $product->sold_qty;
             $added = (int) $product->total_added_qty;
             $supplier = $this->vendorName($product);
+            $productImages = $imagesByProduct->get($product->id);
+            $primaryImage = $productImages ? $productImages->first() : null;
+            $imagePath = $primaryImage && $primaryImage->image_name
+                ? public_path('uploads/images/' . $primaryImage->image_name)
+                : null;
+            $imageVersion = $imagePath && File::exists($imagePath)
+                ? filemtime($imagePath) . '-' . filesize($imagePath)
+                : null;
 
             $data[] = [
                 'id' => (int) $product->id,
@@ -130,16 +260,19 @@ class InventoryApiController extends Controller
                 'stock_threshold' => (int) $product->stock_threshold,
                 'sku' => (string) $product->sku,
                 'status' => $product->inventory_status,
-                'image_url' => $imageUrls->get($product->id),
+                'image_url' => $primaryImage
+                    ? url('api/v1/product-images/' . $primaryImage->id) .
+                        ($imageVersion ? '?v=' . $imageVersion : '')
+                    : null,
+                'image_full_url' => $primaryImage && $primaryImage->image_name
+                    ? url('public/uploads/images/' . $primaryImage->image_name)
+                    : null,
                 'recommendation_ids' => isset($recommendationsByProduct[$product->id])
                     ? $recommendationsByProduct[$product->id]
                     : [],
                 'has_variants' => (bool) ($product->has_variants ?? false),
-                'variants' => ((bool) ($product->has_variants ?? false) && Schema::hasTable('product_variants'))
-                    ? DB::table('product_variants')
-                        ->where('product_id', $product->id)
-                        ->orderBy('variant_name', 'ASC')
-                        ->get(['id', 'variant_name', 'price_override', 'stock_qty'])
+                'variants' => ((bool) ($product->has_variants ?? false) && isset($variantsByProduct[$product->id]))
+                    ? $variantsByProduct[$product->id]
                     : [],
             ];
 
@@ -167,6 +300,62 @@ class InventoryApiController extends Controller
             'data' => $data,
             'totals' => $responseTotals,
             'vendors' => $this->vendorOptions(),
+        ]);
+    }
+
+    public function productImage($id)
+    {
+        $image = AllImages::where('id', $id)->where('keys', 'prod_img')->first();
+        if (!$image || !$image->image_name) {
+            return response('', 404)->header('Access-Control-Allow-Origin', '*');
+        }
+
+        $source = public_path('uploads/images/' . $image->image_name);
+        if (!File::exists($source)) {
+            return response('', 404)->header('Access-Control-Allow-Origin', '*');
+        }
+
+        $extension = strtolower(pathinfo($source, PATHINFO_EXTENSION));
+        if (!in_array($extension, ['jpg', 'jpeg', 'png'], true)) {
+            return response()->file($source, [
+                'Cache-Control' => 'public, max-age=86400',
+                'Access-Control-Allow-Origin' => '*',
+            ]);
+        }
+
+        $modified = filemtime($source);
+        $sourceSize = filesize($source);
+        $format = $extension === 'png' ? 'png' : 'jpg';
+        $directory = public_path('uploads/product-thumbnails');
+        $thumbnail = $directory . DIRECTORY_SEPARATOR .
+            'product-' . (int) $id . '-' . $modified . '-' . $sourceSize . '.' . $format;
+        if (!File::exists($thumbnail)) {
+            if (!File::isDirectory($directory)) {
+                File::makeDirectory($directory, 0755, true);
+            }
+            try {
+                \Intervention\Image\Facades\Image::make($source)
+                    ->resize(640, 640, function ($constraint) {
+                        $constraint->aspectRatio();
+                        $constraint->upsize();
+                    })
+                    ->encode($format, 82)
+                    ->save($thumbnail);
+            } catch (\Exception $error) {
+                Log::warning('Product thumbnail generation failed.', [
+                    'image_id' => $id,
+                    'error' => $error->getMessage(),
+                ]);
+                return response()->file($source, [
+                    'Cache-Control' => 'public, max-age=86400',
+                    'Access-Control-Allow-Origin' => '*',
+                ]);
+            }
+        }
+
+        return response()->file($thumbnail, [
+            'Cache-Control' => 'public, max-age=31536000, immutable',
+            'Access-Control-Allow-Origin' => '*',
         ]);
     }
 
@@ -442,7 +631,9 @@ class InventoryApiController extends Controller
         if (!Schema::hasTable('botkeeping_orders') ||
             !Schema::hasTable('botkeeping_order_items') ||
             !Schema::hasTable('botkeeping_order_daily_sequences') ||
-            !Schema::hasColumn('botkeeping_orders', 'order_source')) {
+            !Schema::hasColumn('botkeeping_orders', 'order_source') ||
+            !Schema::hasColumn('botkeeping_orders', 'booking_date') ||
+            !Schema::hasColumn('botkeeping_orders', 'booking_time')) {
             return $this->json([
                 'message' => 'Botkeeping order tables are missing or outdated. Run php artisan migrate in Botkeeping.',
             ], 409);
@@ -477,6 +668,8 @@ class InventoryApiController extends Controller
             'items.*.variant_id' => 'sometimes|integer|min:1',
             'total' => 'required|numeric|min:0',
             'fulfillment' => 'required|in:delivery,pickup',
+            'booking_date' => 'date_format:Y-m-d',
+            'booking_time' => 'date_format:H:i',
             'delivery_address' => 'string',
             'customer_note' => 'string',
         ]);
@@ -488,6 +681,21 @@ class InventoryApiController extends Controller
         }
         if ((string) $request->input('customer_uid') !== (string) $auth['uid']) {
             return $this->json(['message' => 'The signed-in account does not match this order.'], 403);
+        }
+        if (($request->input('booking_date') && !$request->input('booking_time')) ||
+            (!$request->input('booking_date') && $request->input('booking_time'))) {
+            return $this->json([
+                'message' => 'A booked order needs both a date and a time.',
+            ], 422);
+        }
+        if ($request->input('booking_date') && $request->input('booking_time')) {
+            $bookingAt = \Carbon\Carbon::parse(
+                $request->input('booking_date') . ' ' . $request->input('booking_time'),
+                'Asia/Manila'
+            );
+            if ($bookingAt->lt(\Carbon\Carbon::now('Asia/Manila'))) {
+                return $this->json(['message' => 'Choose a future date and time for a booked order.'], 422);
+            }
         }
         // In local development Firebase role lookup is intentionally skipped,
         // so use the POS's explicit walk-in flag there. On hosted requests,
@@ -578,6 +786,8 @@ class InventoryApiController extends Controller
                 $dbOrderId = DB::table('botkeeping_orders')->insertGetId([
                     'firestore_order_id' => $request->input('firestore_order_id'),
                     'order_date' => $orderDate,
+                    'booking_date' => $request->input('booking_date'),
+                    'booking_time' => $request->input('booking_time'),
                     'order_number' => $orderNumber,
                     'customer_uid' => $request->input('customer_uid'),
                     'order_source' => $orderSource,
@@ -720,6 +930,8 @@ class InventoryApiController extends Controller
                 'status' => $order->status,
                 'orderNumber' => (int) $order->order_number,
                 'orderDate' => $order->order_date,
+                'bookingDate' => isset($order->booking_date) ? $order->booking_date : null,
+                'bookingTime' => isset($order->booking_time) ? $order->booking_time : null,
                 'orderDateTime' => $order->ordered_at,
                 'createdAt' => $order->created_at,
                 'updatedAt' => $order->updated_at,
@@ -1645,6 +1857,7 @@ class InventoryApiController extends Controller
                 'sr.batch_code', 'sr.expiry_date', 'sr.batch_note',
                 'sr.requested_by_uid', 'sr.requested_by_name',
                 'sr.status', 'sr.review_note', 'sr.reviewed_by_name', 'sr.reviewed_at',
+                'sr.overridden_by_name', 'sr.overridden_at', 'sr.override_changes',
                 'sr.created_at', 'p.inventory_status'
             )
             ->orderBy('sr.created_at', 'desc');
@@ -1671,6 +1884,9 @@ class InventoryApiController extends Controller
                 'review_note' => (string) $row->review_note,
                 'reviewed_by_name' => (string) $row->reviewed_by_name,
                 'reviewed_at' => $row->reviewed_at,
+                'overridden_by_name' => isset($row->overridden_by_name) ? (string) $row->overridden_by_name : '',
+                'overridden_at' => isset($row->overridden_at) ? $row->overridden_at : null,
+                'override_changes' => isset($row->override_changes) ? $row->override_changes : null,
                 'created_at' => $row->created_at,
                 'product_status' => isset($row->inventory_status) ? (string) $row->inventory_status : '',
             );
@@ -1865,6 +2081,75 @@ class InventoryApiController extends Controller
                 ? 'Stock request approved and inventory updated.'
                 : 'Stock request declined.',
         ]);
+    }
+
+    public function overrideStockRequest(Request $request, $id)
+    {
+        if (!Schema::hasTable('botkeeping_stock_requests') ||
+            !Schema::hasColumn('botkeeping_stock_requests', 'override_changes')) {
+            return $this->json(['message' => 'Stock request override audit is not configured. Run the Botkeeping database migrations.'], 409);
+        }
+        $auth = $this->firebaseAdmin($request, ['admin']);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your administrator account.'], $status);
+        }
+        $validator = Validator::make($request->all(), [
+            'quantity' => 'required|integer|min:1|max:1000000',
+            // Laravel 5.2 does not implement the later `nullable` rule; these
+            // non-implicit rules already skip empty optional values.
+            'batch_code' => 'max:50',
+            'expiry_date' => 'date',
+            'batch_note' => 'max:255',
+        ]);
+        if ($validator->fails()) {
+            return $this->json(['message' => 'Check the stock request details and try again.', 'errors' => $validator->errors()], 422);
+        }
+
+        try {
+            DB::transaction(function () use ($request, $id, $auth) {
+                $row = DB::table('botkeeping_stock_requests')->where('id', (int) $id)->lockForUpdate()->first();
+                if (!$row) {
+                    throw new \RuntimeException('Stock request not found.');
+                }
+                if ((string) $row->status !== 'pending') {
+                    throw new \RuntimeException('Only pending stock requests can be overridden.');
+                }
+                $before = [
+                    'quantity' => (int) $row->quantity,
+                    'batch_code' => trim((string) $row->batch_code) ?: null,
+                    'expiry_date' => $row->expiry_date,
+                    'batch_note' => trim((string) $row->batch_note) ?: null,
+                ];
+                $after = [
+                    'quantity' => (int) $request->input('quantity'),
+                    'batch_code' => trim((string) $request->input('batch_code', '')) ?: null,
+                    'expiry_date' => $request->input('expiry_date') ?: null,
+                    'batch_note' => trim((string) $request->input('batch_note', '')) ?: null,
+                ];
+                if ($before == $after) {
+                    throw new \RuntimeException('Change at least one request detail to save an override.');
+                }
+                $now = date('Y-m-d H:i:s');
+                $audit = !empty($row->override_changes) ? json_decode($row->override_changes, true) : [];
+                if (!is_array($audit)) {
+                    $audit = [];
+                }
+                $reviewerName = trim((string) ($auth['name'] ?? 'Administrator'));
+                $history = isset($audit['history']) && is_array($audit['history']) ? $audit['history'] : [];
+                $history[] = ['by' => $reviewerName, 'at' => $now, 'before' => $before, 'after' => $after];
+                DB::table('botkeeping_stock_requests')->where('id', (int) $id)->update(array_merge($after, [
+                    'overridden_by_name' => $reviewerName,
+                    'overridden_at' => $now,
+                    'override_changes' => json_encode(['before' => $before, 'after' => $after, 'history' => $history]),
+                    'updated_at' => $now,
+                ]));
+            });
+        } catch (\RuntimeException $error) {
+            return $this->json(['message' => $error->getMessage()], 409);
+        }
+
+        return $this->json(['message' => 'Stock request override saved.']);
     }
 
     private function json($data, $status = 200)

@@ -511,6 +511,71 @@ class BigbyteAppController extends Controller
         return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request approved and inventory updated.');
     }
 
+    public function overrideStockRequest($id)
+    {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
+        if (!Schema::hasTable('botkeeping_stock_requests') ||
+            !Schema::hasColumn('botkeeping_stock_requests', 'override_changes')) {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Run the latest migrations before overriding stock requests.');
+        }
+
+        $validator = \Illuminate\Support\Facades\Validator::make(request()->all(), [
+            'quantity' => 'required|integer|min:1|max:1000000',
+            // Laravel 5.2 does not implement the later `nullable` rule; these
+            // non-implicit rules already skip empty optional values.
+            'batch_code' => 'max:50',
+            'expiry_date' => 'date',
+            'batch_note' => 'max:255',
+        ]);
+        if ($validator->fails()) {
+            return redirect('bigbyte-app/stock-requests')->withErrors($validator)->withInput();
+        }
+
+        $row = DB::table('botkeeping_stock_requests')->where('id', (int) $id)->first();
+        if (!$row) {
+            abort(404);
+        }
+        if ((string) $row->status !== 'pending') {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Only pending stock requests can be overridden.');
+        }
+
+        $input = request()->all();
+        $before = [
+            'quantity' => (int) $row->quantity,
+            'batch_code' => trim((string) $row->batch_code) ?: null,
+            'expiry_date' => $row->expiry_date,
+            'batch_note' => trim((string) $row->batch_note) ?: null,
+        ];
+        $after = [
+            'quantity' => (int) $input['quantity'],
+            'batch_code' => trim((string) request()->input('batch_code', '')) ?: null,
+            'expiry_date' => request()->input('expiry_date') ?: null,
+            'batch_note' => trim((string) request()->input('batch_note', '')) ?: null,
+        ];
+        if ($before == $after) {
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Change at least one request detail to save an override.');
+        }
+
+        $overriddenAt = date('Y-m-d H:i:s');
+        $audit = !empty($row->override_changes) ? json_decode($row->override_changes, true) : [];
+        if (!is_array($audit)) {
+            $audit = [];
+        }
+        $history = isset($audit['history']) && is_array($audit['history']) ? $audit['history'] : [];
+        $history[] = ['by' => $user->name, 'at' => $overriddenAt, 'before' => $before, 'after' => $after];
+        DB::table('botkeeping_stock_requests')->where('id', (int) $id)->where('status', 'pending')->update(array_merge($after, [
+            'overridden_by_name' => $user->name,
+            'overridden_at' => $overriddenAt,
+            'override_changes' => json_encode(['before' => $before, 'after' => $after, 'history' => $history]),
+            'updated_at' => $overriddenAt,
+        ]));
+
+        return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request updated. The override was saved with your name and timestamp.');
+    }
+
     public function rejectStockRequest($id)
     {
         $user = Auth::user();
@@ -542,13 +607,19 @@ class BigbyteAppController extends Controller
     {
         try {
             $tablesReady = Schema::hasTable('botkeeping_orders') && Schema::hasTable('botkeeping_order_items');
+            $posTablesReady = Schema::hasTable('p_o_s_sales');
         } catch (\Exception $error) {
             return $this->orderPageFailure('sales schema check', $error);
         }
 
         $orders = null;
+        $posSales = null;
         $ordersItems = array();
         $ordersLoadError = false;
+        $posLoadError = false;
+        $currentYear = (int) date('Y');
+        $appMonthlyRevenue = array_fill(0, 12, 0.0);
+        $posMonthlyRevenue = array_fill(0, 12, 0.0);
         $salesMetrics = [
             'total_revenue' => 0.0,
             'total_orders' => 0,
@@ -558,6 +629,17 @@ class BigbyteAppController extends Controller
         $nonSalesMetrics = [
             'cancelled' => ['count' => 0, 'revenue' => 0.0],
             'rejected' => ['count' => 0, 'revenue' => 0.0],
+        ];
+        $posMetrics = [
+            'total_revenue' => 0.0,
+            'total_orders' => 0,
+            'outstanding' => 0.0,
+            'statuses' => [
+                'Paid' => ['count' => 0, 'revenue' => 0.0],
+                'Unpaid' => ['count' => 0, 'revenue' => 0.0],
+                'Balanced' => ['count' => 0, 'revenue' => 0.0],
+                'Other' => ['count' => 0, 'revenue' => 0.0],
+            ],
         ];
 
         if ($tablesReady) {
@@ -614,14 +696,119 @@ class BigbyteAppController extends Controller
                         $ordersItems[$item->firestore_order_id][] = $item;
                     }
                 }
+
+                $monthlyRows = DB::table('botkeeping_orders')
+                    ->select(DB::raw('MONTH(ordered_at) as sale_month'), DB::raw('SUM(total) as revenue'))
+                    ->whereRaw('YEAR(ordered_at) = ?', [$currentYear])
+                    ->whereIn('status', ['delivered', 'pickedup'])
+                    ->groupBy(DB::raw('MONTH(ordered_at)'))
+                    ->get();
+                foreach ($monthlyRows as $monthlyRow) {
+                    $monthIndex = (int) $monthlyRow->sale_month - 1;
+                    if ($monthIndex >= 0 && $monthIndex < 12) {
+                        $appMonthlyRevenue[$monthIndex] = (float) $monthlyRow->revenue;
+                    }
+                }
             } catch (\Exception $error) {
                 Log::error('Bigbyte app sales could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
                 $tablesReady = false;
                 $ordersLoadError = true;
+                $salesMetrics = [
+                    'total_revenue' => 0.0,
+                    'total_orders' => 0,
+                    'delivered' => ['count' => 0, 'revenue' => 0.0],
+                    'pickedup' => ['count' => 0, 'revenue' => 0.0],
+                ];
+                $nonSalesMetrics = [
+                    'cancelled' => ['count' => 0, 'revenue' => 0.0],
+                    'rejected' => ['count' => 0, 'revenue' => 0.0],
+                ];
+                $appMonthlyRevenue = array_fill(0, 12, 0.0);
             }
         }
 
-        return $this->renderOrderPage('bigbyte-app.sales', compact('tablesReady', 'orders', 'ordersItems', 'ordersLoadError', 'salesMetrics', 'nonSalesMetrics'), 'sales rendering');
+        if ($posTablesReady) {
+            try {
+                $posQuery = DB::table('p_o_s_sales as pos');
+                if (Schema::hasTable('customers')) {
+                    $posQuery->leftJoin('customers as customer', 'customer.id', '=', 'pos.customer_id')
+                        ->select(
+                            'pos.*',
+                            'customer.first_name as customer_first_name',
+                            'customer.last_name as customer_last_name',
+                            'customer.business_name as customer_business_name'
+                        );
+                } else {
+                    $posQuery->select('pos.*');
+                }
+                $posSales = $posQuery->orderBy('pos.sales_date', 'desc')
+                    ->orderBy('pos.id', 'desc')
+                    ->paginate(25, ['*'], 'posSalesPage');
+
+                $posRows = DB::table('p_o_s_sales')->get(['status', 'amount_due', 'amt_balance']);
+                foreach ($posRows as $posRow) {
+                    $amount = (float) ($posRow->amount_due ?: 0);
+                    $balance = (float) ($posRow->amt_balance ?: 0);
+                    $status = isset($posRow->status) ? ucfirst(strtolower(trim((string) $posRow->status))) : 'Other';
+                    if (!isset($posMetrics['statuses'][$status])) {
+                        $status = 'Other';
+                    }
+                    $posMetrics['total_orders']++;
+                    $posMetrics['total_revenue'] += $amount;
+                    $posMetrics['statuses'][$status]['count']++;
+                    $posMetrics['statuses'][$status]['revenue'] += $amount;
+                    if ($status !== 'Paid') {
+                        $posMetrics['outstanding'] += max(0, $balance);
+                    }
+                }
+
+                $monthlyRows = DB::table('p_o_s_sales')
+                    ->select(DB::raw('MONTH(sales_date) as sale_month'), DB::raw('SUM(amount_due) as revenue'))
+                    ->whereRaw('YEAR(sales_date) = ?', [$currentYear])
+                    ->groupBy(DB::raw('MONTH(sales_date)'))
+                    ->get();
+                foreach ($monthlyRows as $monthlyRow) {
+                    $monthIndex = (int) $monthlyRow->sale_month - 1;
+                    if ($monthIndex >= 0 && $monthIndex < 12) {
+                        $posMonthlyRevenue[$monthIndex] = (float) $monthlyRow->revenue;
+                    }
+                }
+            } catch (\Exception $error) {
+                Log::error('Bigbyte POS sales could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
+                $posTablesReady = false;
+                $posLoadError = true;
+                $posSales = null;
+                $posMetrics = [
+                    'total_revenue' => 0.0,
+                    'total_orders' => 0,
+                    'outstanding' => 0.0,
+                    'statuses' => [
+                        'Paid' => ['count' => 0, 'revenue' => 0.0],
+                        'Unpaid' => ['count' => 0, 'revenue' => 0.0],
+                        'Balanced' => ['count' => 0, 'revenue' => 0.0],
+                        'Other' => ['count' => 0, 'revenue' => 0.0],
+                    ],
+                ];
+                $posMonthlyRevenue = array_fill(0, 12, 0.0);
+            }
+        }
+
+        $combinedMetrics = [
+            'total_revenue' => $salesMetrics['total_revenue'] + $posMetrics['total_revenue'],
+            'total_orders' => $salesMetrics['total_orders'] + $posMetrics['total_orders'],
+            'app_revenue' => $salesMetrics['total_revenue'],
+            'app_orders' => $salesMetrics['total_orders'],
+            'pos_revenue' => $posMetrics['total_revenue'],
+            'pos_orders' => $posMetrics['total_orders'],
+        ];
+        $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        return $this->renderOrderPage('bigbyte-app.sales', compact(
+            'tablesReady', 'posTablesReady', 'orders', 'posSales', 'ordersItems',
+            'ordersLoadError', 'posLoadError', 'salesMetrics', 'nonSalesMetrics',
+            'posMetrics', 'combinedMetrics', 'appMonthlyRevenue', 'posMonthlyRevenue',
+            'monthLabels', 'currentYear'
+        ), 'sales rendering');
     }
 
     public function cancelOrder($orderId)

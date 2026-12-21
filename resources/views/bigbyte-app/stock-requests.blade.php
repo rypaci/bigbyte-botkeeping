@@ -98,6 +98,10 @@
                                                 $reviewedAt = !empty($req->reviewed_at)
                                                     ? \Carbon\Carbon::parse($req->reviewed_at, 'Asia/Manila')
                                                     : null;
+                                                $overriddenAt = !empty($req->overridden_at)
+                                                    ? \Carbon\Carbon::parse($req->overridden_at, 'Asia/Manila')
+                                                    : null;
+                                                $overrideChanges = !empty($req->override_changes) ? json_decode($req->override_changes, true) : null;
                                             ?>
                                             <tr>
                                                 <td>
@@ -119,6 +123,22 @@
                                                     @if(!empty($req->batch_code))<div><small>Batch: {{ $req->batch_code }}</small></div>@endif
                                                     @if(!empty($req->expiry_date))<div><small>Expiry: {{ $req->expiry_date }}</small></div>@endif
                                                     @if(!empty($req->batch_note))<div><small class="text-muted">{{ $req->batch_note }}</small></div>@endif
+                                                    @if(!empty($req->overridden_by_name))
+                                                        <div style="margin-top:5px;"><small class="text-info"><i class="fa fa-pencil"></i> Overridden by {{ $req->overridden_by_name }}@if($overriddenAt) on {{ $overriddenAt->format('M d, Y h:i A') }}@endif</small></div>
+                                                        @if(is_array($overrideChanges) && isset($overrideChanges['before'], $overrideChanges['after']))
+                                                            <details><summary><small>View original and updated values</small></summary>
+                                                                <small class="text-muted">Original: {{ number_format((int) $overrideChanges['before']['quantity']) }} units; batch {{ $overrideChanges['before']['batch_code'] ?: '-' }}; expiry {{ $overrideChanges['before']['expiry_date'] ?: '-' }}; {{ $overrideChanges['before']['batch_note'] ?: 'no note' }}</small><br>
+                                                                <small class="text-muted">Updated: {{ number_format((int) $overrideChanges['after']['quantity']) }} units; batch {{ $overrideChanges['after']['batch_code'] ?: '-' }}; expiry {{ $overrideChanges['after']['expiry_date'] ?: '-' }}; {{ $overrideChanges['after']['batch_note'] ?: 'no note' }}</small>
+                                                                @if(!empty($overrideChanges['history']) && is_array($overrideChanges['history']))
+                                                                    <ul style="padding-left:18px; margin:5px 0 0;">
+                                                                        @foreach($overrideChanges['history'] as $change)
+                                                                            <li><small>{{ $change['by'] or 'Admin' }} @if(!empty($change['at'])){{ \Carbon\Carbon::parse($change['at'], 'Asia/Manila')->format('M d, Y h:i A') }}@endif: {{ (int) $change['before']['quantity'] }} → {{ (int) $change['after']['quantity'] }} units</small></li>
+                                                                        @endforeach
+                                                                    </ul>
+                                                                @endif
+                                                            </details>
+                                                        @endif
+                                                    @endif
                                                     @if(empty($req->batch_code) && empty($req->expiry_date) && empty($req->batch_note))
                                                         <span class="text-muted">-</span>
                                                     @endif
@@ -135,8 +155,48 @@
                                                     @endif
                                                 </td>
                                                 @if($box['showActions'])
-                                                    <td style="white-space: nowrap;">
+                                                    <td style="min-width: 260px;">
                                                         @if($status === 'pending')
+                                                            <button type="button" class="btn btn-info btn-xs" data-toggle="modal" data-target="#stock-request-override-{{ $req->id }}" style="margin:0 4px 4px 0;">
+                                                                <i class="fa fa-pencil"></i> Override
+                                                            </button>
+                                                            <div class="modal fade" id="stock-request-override-{{ $req->id }}" tabindex="-1" role="dialog" aria-labelledby="stock-request-override-title-{{ $req->id }}">
+                                                                <div class="modal-dialog" role="document">
+                                                                    <div class="modal-content">
+                                                                        <form method="POST" action="{{ url('bigbyte-app/stock-requests/'.$req->id.'/override') }}">
+                                                                            {{ csrf_field() }}
+                                                                            <div class="modal-header" style="border-bottom:1px solid #e5e9ef;">
+                                                                                <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+                                                                                <h4 class="modal-title" id="stock-request-override-title-{{ $req->id }}"><i class="fa fa-pencil text-aqua"></i> Override stock request</h4>
+                                                                                <p class="text-muted" style="margin:6px 20px 0 0;">{{ $req->product_name }}</p>
+                                                                            </div>
+                                                                            <div class="modal-body" style="padding:20px;">
+                                                                                <div class="alert alert-info" style="padding:10px 12px; margin-bottom:18px;"><i class="fa fa-info-circle"></i> The override will be recorded with your name and the time it is saved.</div>
+                                                                                <div class="form-group">
+                                                                                    <label for="stock-request-quantity-{{ $req->id }}">Quantity</label>
+                                                                                    <input id="stock-request-quantity-{{ $req->id }}" class="form-control" type="number" name="quantity" min="1" max="1000000" value="{{ (int)$req->quantity }}" required>
+                                                                                </div>
+                                                                                <div class="form-group">
+                                                                                    <label for="stock-request-batch-{{ $req->id }}">Batch code</label>
+                                                                                    <input id="stock-request-batch-{{ $req->id }}" class="form-control" type="text" name="batch_code" maxlength="50" value="{{ $req->batch_code }}" placeholder="Enter batch code">
+                                                                                </div>
+                                                                                <div class="form-group">
+                                                                                    <label for="stock-request-expiry-{{ $req->id }}">Expiry date</label>
+                                                                                    <input id="stock-request-expiry-{{ $req->id }}" class="form-control" type="date" name="expiry_date" value="{{ $req->expiry_date }}">
+                                                                                </div>
+                                                                                <div class="form-group" style="margin-bottom:0;">
+                                                                                    <label for="stock-request-note-{{ $req->id }}">Batch note</label>
+                                                                                    <textarea id="stock-request-note-{{ $req->id }}" class="form-control" name="batch_note" maxlength="255" rows="3" placeholder="Add a note about this stock batch">{{ $req->batch_note }}</textarea>
+                                                                                </div>
+                                                                            </div>
+                                                                            <div class="modal-footer" style="border-top:1px solid #e5e9ef;">
+                                                                                <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+                                                                                <button type="submit" class="btn btn-info"><i class="fa fa-save"></i> Save override</button>
+                                                                            </div>
+                                                                        </form>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
                                                             <form method="POST" action="{{ url('bigbyte-app/stock-requests/'.$req->id.'/approve') }}" style="display:inline-block; margin:0 4px 4px 0;" onsubmit="return confirm('Approve this request and add {{ (int)$req->quantity }} to {{ addslashes($req->product_name) }}?');">
                                                                 {{ csrf_field() }}
                                                                 <button type="submit" class="btn btn-success btn-xs" {{ $canApprove ? '' : 'disabled' }} title="{{ $canApprove ? 'Approve and add stock' : 'Product must be Active to approve' }}">
