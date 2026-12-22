@@ -91,6 +91,26 @@ Route::get('api/v1/navigation-preferences', 'Api\\InventoryApiController@getNavi
     ->middleware('throttle:60,1');
 Route::put('api/v1/navigation-preferences', 'Api\\InventoryApiController@saveNavigationPreferences')
     ->middleware('throttle:60,1');
+Route::options('api/v1/botkeeping-accounts', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+});
+Route::get('api/v1/botkeeping-accounts', 'Api\\InventoryApiController@listBotkeepingAccounts')
+    ->middleware('throttle:60,1');
+Route::post('api/v1/botkeeping-accounts', 'Api\\InventoryApiController@createBotkeepingAccount')
+    ->middleware('throttle:30,1');
+Route::options('api/v1/botkeeping-accounts/{id}', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'PUT, OPTIONS');
+})->where('id', '[0-9]+');
+Route::put('api/v1/botkeeping-accounts/{id}', 'Api\\InventoryApiController@updateBotkeepingAccount')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:60,1');
+
 Route::options('api/v1/inventory/{id}/stock', function ($id) {
     return response('', 204)
         ->header('Access-Control-Allow-Origin', '*')

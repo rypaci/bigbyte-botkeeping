@@ -28,9 +28,14 @@ class BigbyteAppController extends Controller
         $this->middleware('auth');
     }
 
-    public function shop()
+    public function shop(Request $request)
     {
         $this->authorizeBigbyteAppAccess();
+
+        $status = $request->input('status', 'Active');
+        if (!in_array($status, ['Active', 'Inactive'], true)) {
+            $status = 'Active';
+        }
 
         $products = DB::table('products as p')
             ->leftJoin('vendors as v', 'v.id', '=', 'p.vendor_id')
@@ -52,8 +57,10 @@ class BigbyteAppController extends Controller
                 'v.last_name',
                 'v.company_name'
             )
+            ->where('p.inventory_status', $status)
             ->orderBy('p.name', 'asc')
-            ->paginate(24);
+            ->paginate(24)
+            ->appends(['status' => $status]);
 
         $productIds = $products->pluck('id')->all();
         $imagesByProduct = empty($productIds)
@@ -76,7 +83,7 @@ class BigbyteAppController extends Controller
             : collect();
 
         return view('bigbyte-app.shop', compact(
-            'products', 'imagesByProduct', 'variantsByProduct'
+            'products', 'imagesByProduct', 'variantsByProduct', 'status'
         ));
     }
 

@@ -49,6 +49,15 @@
             <div class="alert alert-danger">{{ session('error') }}</div>
         @endif
 
+        <ul class="nav nav-tabs" style="margin-bottom: 20px;">
+            <li class="{{ $status === 'Active' ? 'active' : '' }}">
+                <a href="{{ url('bigbyte-app/shop?status=Active') }}" {{ $status === 'Active' ? 'aria-current=page' : '' }}>Active</a>
+            </li>
+            <li class="{{ $status === 'Inactive' ? 'active' : '' }}">
+                <a href="{{ url('bigbyte-app/shop?status=Inactive') }}" {{ $status === 'Inactive' ? 'aria-current=page' : '' }}>Inactive</a>
+            </li>
+        </ul>
+
         <div class="row bigbyte-shop-grid">
             @forelse($products as $product)
                 @php
@@ -103,7 +112,7 @@
                 </div>
             @empty
                 <div class="col-xs-12">
-                    <div class="box box-default"><div class="box-body text-muted">No products found.</div></div>
+                    <div class="box box-default"><div class="box-body text-muted">No {{ strtolower($status) }} products found.</div></div>
                 </div>
             @endforelse
         </div>
