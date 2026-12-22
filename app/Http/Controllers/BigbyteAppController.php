@@ -838,7 +838,7 @@ class BigbyteAppController extends Controller
         return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request updated. The override was saved with your name and timestamp.');
     }
 
-    public function rejectStockRequest($id)
+    public function rejectStockRequest(\Illuminate\Http\Request $request, $id)
     {
         $this->authorizeBigbyteAppAccess();
         $user = Auth::user();
@@ -849,8 +849,17 @@ class BigbyteAppController extends Controller
             return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request table is missing.');
         }
 
+        $validator = \Validator::make($request->all(), [
+            'review_note' => 'required|string|max:255',
+        ]);
+        if ($validator->fails()) {
+            return redirect('bigbyte-app/stock-requests')
+                ->with('error', $validator->errors()->first('review_note'));
+        }
+        $reviewNote = trim((string) $request->input('review_note'));
+
         try {
-            DB::transaction(function () use ($id, $user) {
+            DB::transaction(function () use ($id, $user, $reviewNote) {
                 $row = DB::table('botkeeping_stock_requests')->where('id', (int) $id)->lockForUpdate()->first();
                 if (!$row) {
                     throw new \RuntimeException('Stock request not found.');
@@ -864,6 +873,7 @@ class BigbyteAppController extends Controller
                     'reviewed_by' => $user->id,
                     'reviewed_by_name' => $user->name,
                     'reviewed_at' => date('Y-m-d H:i:s'),
+                    'review_note' => $reviewNote,
                     'updated_at' => date('Y-m-d H:i:s'),
                 ]);
             });

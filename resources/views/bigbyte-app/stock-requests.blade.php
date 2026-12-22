@@ -123,6 +123,9 @@
                                                     @if(!empty($req->batch_code))<div><small>Batch: {{ $req->batch_code }}</small></div>@endif
                                                     @if(!empty($req->expiry_date))<div><small>Expiry: {{ $req->expiry_date }}</small></div>@endif
                                                     @if(!empty($req->batch_note))<div><small class="text-muted">{{ $req->batch_note }}</small></div>@endif
+                                                    @if(!empty($req->review_note))
+                                                        <div style="margin-top:5px;"><small class="{{ $status === 'rejected' ? 'text-danger' : 'text-muted' }}"><strong>{{ $status === 'rejected' ? 'Rejection reason:' : 'Review note:' }}</strong> {{ $req->review_note }}</small></div>
+                                                    @endif
                                                     @if(!empty($req->overridden_by_name))
                                                         <div style="margin-top:5px;"><small class="text-info"><i class="fa fa-pencil"></i> Overridden by {{ $req->overridden_by_name }}@if($overriddenAt) on {{ $overriddenAt->format('M d, Y h:i A') }}@endif</small></div>
                                                         @if(is_array($overrideChanges) && isset($overrideChanges['before'], $overrideChanges['after']))
@@ -139,7 +142,7 @@
                                                             </details>
                                                         @endif
                                                     @endif
-                                                    @if(empty($req->batch_code) && empty($req->expiry_date) && empty($req->batch_note))
+                                                    @if(empty($req->batch_code) && empty($req->expiry_date) && empty($req->batch_note) && empty($req->review_note))
                                                         <span class="text-muted">-</span>
                                                     @endif
                                                 </td>
@@ -203,10 +206,7 @@
                                                                     <i class="fa fa-check"></i> Approve
                                                                 </button>
                                                             </form>
-                                                            <form method="POST" action="{{ url('bigbyte-app/stock-requests/'.$req->id.'/reject') }}" style="display:inline-block; margin:0;" onsubmit="return confirm('Reject this stock request?');">
-                                                                {{ csrf_field() }}
-                                                                <button type="submit" class="btn btn-default btn-xs"><i class="fa fa-times"></i> Reject</button>
-                                                            </form>
+                                                            @include('bigbyte-app._reject-stock-request-modal', ['stockRequest' => $req])
                                                         @else
                                                             <span class="text-muted">-</span>
                                                         @endif
