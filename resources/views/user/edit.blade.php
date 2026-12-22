@@ -54,6 +54,14 @@ span.spinner {
                     </div>
                 </div>
 
+                <div class="form-group {{ $errors->has('role') ? 'has-error' : ''}}">
+                    {!! Form::label('role', 'Profile role', ['class' => 'col-sm-3 control-label']) !!}
+                    <div class="col-sm-6">
+                        {!! Form::select('role', $roleOptions, old('role', $user->role ?: 'user'), ['class' => 'form-control', 'required' => 'required']) !!}
+                        {!! $errors->first('role', '<p class="help-block">:message</p>') !!}
+                    </div>
+                </div>
+
                 <div class="form-group {{ $errors->has('access_token') ? 'has-error' : ''}}">
                     {!! Form::label('access_token', trans('user.access_token'), ['class' => 'col-sm-3 control-label']) !!}
                     <div class="col-sm-6">

@@ -31,7 +31,7 @@ class BigbyteAppController extends Controller
     public function shop()
     {
         $user = Auth::user();
-        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
 
@@ -86,7 +86,7 @@ class BigbyteAppController extends Controller
     public function editShopProduct($id)
     {
         $user = Auth::user();
-        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
 
@@ -126,7 +126,7 @@ class BigbyteAppController extends Controller
     public function updateShopProduct(\Illuminate\Http\Request $request, $id)
     {
         $user = Auth::user();
-        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
 
@@ -285,8 +285,8 @@ class BigbyteAppController extends Controller
     public function orderHistory()
     {
         $user = Auth::user();
-        $canDeleteCompletedOrders = $user && isset($user->role) && $user->role === 'admin';
-        $canOverrideOrderPrices = $user && isset($user->role) && in_array($user->role, ['admin', 'branch_manager'], true);
+        $canDeleteCompletedOrders = $user && $user->hasRole('admin');
+        $canOverrideOrderPrices = $user && $user->hasRole(['admin', 'branch_manager']);
         try {
             $tablesReady = $this->orderHistorySchemaReady();
         } catch (\Exception $error) {
@@ -697,7 +697,7 @@ class BigbyteAppController extends Controller
     public function approveStockRequest($id)
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
         if (!Schema::hasTable('botkeeping_stock_requests') || !Schema::hasTable('products') || !Schema::hasTable('inventories') || !Schema::hasTable('product_batches')) {
@@ -770,7 +770,7 @@ class BigbyteAppController extends Controller
     public function overrideStockRequest($id)
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
         if (!Schema::hasTable('botkeeping_stock_requests') ||
@@ -835,7 +835,7 @@ class BigbyteAppController extends Controller
     public function rejectStockRequest($id)
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || !$user->hasRole('admin')) {
             abort(403);
         }
         if (!Schema::hasTable('botkeeping_stock_requests')) {
@@ -1374,7 +1374,7 @@ class BigbyteAppController extends Controller
     public function overrideOrderPrice(\Illuminate\Http\Request $request, $orderId)
     {
         $user = Auth::user();
-        if (!$user || !isset($user->role) || !in_array($user->role, ['admin', 'branch_manager'], true)) {
+        if (!$user || !$user->hasRole(['admin', 'branch_manager'])) {
             abort(403);
         }
 
@@ -1493,7 +1493,7 @@ class BigbyteAppController extends Controller
 
     public function deleteCompletedOrder($orderId)
     {
-        if (Auth::user()->role !== 'admin') {
+        if (!Auth::user() || !Auth::user()->hasRole('admin')) {
             abort(403);
         }
 

@@ -32,9 +32,7 @@ class UserController extends Controller
      */
     public function index(Request $request)
     {
-        // if ($request->user()->cannot('create-user')) {
-           // abort(403, 'Unauthorized action.');
-        // }
+        $this->authorizeUserManagement();
 
         $user = User::paginate(15);
         return view('user.index', compact('user'));
@@ -47,11 +45,10 @@ class UserController extends Controller
      */
     public function create(Request $request)
     {
-        /* if ($request->user()->cannot('create-user')) {
-           abort(403, 'Unauthorized action.');
-        } */
+        $this->authorizeUserManagement();
 
-        return view('user.create');
+        $roleOptions = $this->roleOptions();
+        return view('user.create', compact('roleOptions'));
     }
 
     /**
@@ -61,9 +58,17 @@ class UserController extends Controller
      */
     public function store(Request $request)
     {
-        /* if ($request->user()->cannot('create-user')) {
-           abort(403, 'Unauthorized action.');
-        } */
+        $this->authorizeUserManagement();
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|max:255',
+            'email' => 'required|email|max:255',
+            'role' => 'required|in:user,admin,branch_manager,farm_operator',
+            'access_token' => 'required|max:255',
+        ]);
+        if ($validator->fails()) {
+            return Redirect::back()->withErrors($validator)->withInput();
+        }
 
         $user = User::whereEmail($request->email)->first();
 
@@ -71,7 +76,7 @@ class UserController extends Controller
             return Redirect::back()->withErrors( 'User with the same email already exist.' );
         }
 
-        $data = $request->all();
+        $data = $request->only(['name', 'email', 'role', 'access_token']);
         $data['password'] = bcrypt($this->getToken(8, Carbon::today()->timestamp));
 
         $user = User::create($data);
@@ -97,9 +102,7 @@ class UserController extends Controller
      */
     public function show($id)
     {
-        // if ($request->user()->cannot('create-user')) {
-           // abort(403, 'Unauthorized action.');
-        // }
+        $this->authorizeUserManagement();
 
         $user = User::findOrFail($id);
 
@@ -115,9 +118,11 @@ class UserController extends Controller
      */
     public function edit($id)
     {
+        $this->authorizeUserManagement();
         $user = User::findOrFail($id);
 
-        return view('user.edit', compact('user'));
+        $roleOptions = $this->roleOptions();
+        return view('user.edit', compact('user', 'roleOptions'));
     }
 
     /**
@@ -129,10 +134,26 @@ class UserController extends Controller
      */
     public function update($id, Request $request)
     {
-        // print_r( $request->all() );
-        // die;
+        $this->authorizeUserManagement();
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|max:255',
+            'role' => 'required|in:user,admin,branch_manager,farm_operator',
+            'access_token' => 'required|max:255',
+        ]);
+        if ($validator->fails()) {
+            return Redirect::back()->withErrors($validator)->withInput();
+        }
+
         $user = User::findOrFail($id);
-        $user->update(['name'=>$request->name, 'access_token'=>$request->access_token]);
+        $newRole = strtolower(trim((string) $request->input('role')));
+        if ($user->hasRole('admin') && $newRole !== 'admin' && $this->adminCount() <= 1) {
+            return Redirect::back()->withErrors(['role' => 'At least one administrator must remain in Botkeeping.'])->withInput();
+        }
+
+        $user->name = $request->input('name');
+        $user->access_token = $request->input('access_token');
+        $user->role = $newRole;
+        $user->save();
 
         return redirect('user');
     }
@@ -146,11 +167,42 @@ class UserController extends Controller
      */
     public function destroy($id)
     {
-        User::destroy($id);
+        $this->authorizeUserManagement();
+        $user = User::findOrFail($id);
+        if ($user->hasRole('admin') && $this->adminCount() <= 1) {
+            return Redirect::back()->withErrors(['role' => 'The last administrator cannot be deleted.']);
+        }
+        if (Auth::user() && (int) Auth::user()->id === (int) $user->id) {
+            return Redirect::back()->withErrors(['user' => 'You cannot delete your own active account.']);
+        }
+
+        $user->delete();
 
         Session::flash('flash_message', 'User deleted!');
 
         return redirect('user');
+    }
+
+    private function authorizeUserManagement()
+    {
+        if (!Auth::user() || !Auth::user()->hasRole('admin')) {
+            abort(403);
+        }
+    }
+
+    private function roleOptions()
+    {
+        return [
+            'user' => 'User',
+            'admin' => 'Admin',
+            'branch_manager' => 'Branch Manager',
+            'farm_operator' => 'Farm Operator',
+        ];
+    }
+
+    private function adminCount()
+    {
+        return User::whereRaw('LOWER(TRIM(role)) = ?', ['admin'])->count();
     }
 
     private function getToken($length, $seed)

@@ -70,6 +70,22 @@ php artisan serve
 > **Note:** `.env` is gitignored and must **never** be committed. Get production/staging
 > values from the team.
 
+### Botkeeping web account roles
+
+Web accounts default to the `user` role. An administrator can assign `user`, `admin`,
+`branch_manager`, or `farm_operator` from the Users page. The signed-in user's Profile page
+shows the assigned role as read-only.
+
+For initial administrator setup, run the role command on the server as the `bigbyte` user
+(never as root):
+
+```bash
+/opt/cpanel/ea-php80/root/usr/bin/php artisan botkeeping:user-role admin@example.com admin
+```
+
+Replace the example email with the existing Botkeeping login email. This command is also
+available for role changes when no administrator can use the Users page.
+
 ### Dependencies
 
 `vendor/` is **not** committed. `composer install` builds it, and the deploy builds it on
