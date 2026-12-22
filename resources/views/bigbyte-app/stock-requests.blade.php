@@ -33,7 +33,7 @@
                         'emptyMsg' => 'No pending stock requests',
                         'requests' => $pendingRequests,
                         'count' => $pendingCount,
-                        'showActions' => true,
+                        'showActions' => $canReviewStockRequests,
                     ],
                     [
                         'title' => 'Approved Requests',

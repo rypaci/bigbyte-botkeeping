@@ -453,7 +453,10 @@ Override audit fields are added by
 `2026_12_21_120000_add_override_audit_to_botkeeping_stock_requests`.
 
 The sidebar (`resources/views/_includes/sidebar.blade.php`) has "Orders" and "Stock Requests"
-items under the **Bigbyte App** treeview (the "App Orders" tab was removed).
+items under the **Bigbyte App** treeview (the "App Orders" tab was removed). The Bigbyte App
+menu and its pages are available to web accounts with the `user` or `admin` role. Order
+price overrides, stock approval/rejection, stock overrides, and completed-order deletion
+remain admin-only.
 
 ### Bigbyte App — Sales
 
