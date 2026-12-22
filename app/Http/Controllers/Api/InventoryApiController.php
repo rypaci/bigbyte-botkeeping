@@ -8,6 +8,7 @@ use App\Inventory;
 use App\Product;
 use App\ProductBatch;
 use App\ProductVariant;
+use App\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -20,7 +21,7 @@ class InventoryApiController extends Controller
     private function navigationCatalogs()
     {
         return [
-            'admin' => ['admin.overview', 'admin.users', 'admin.modules', 'admin.roles', 'admin.inventory', 'admin.shop', 'admin.orders', 'admin.courses', 'admin.profile_settings'],
+            'admin' => ['admin.overview', 'admin.users', 'admin.modules', 'admin.roles', 'admin.inventory', 'admin.shop', 'admin.orders', 'admin.courses', 'admin.botkeeping_accounts', 'admin.profile_settings'],
             'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.courses', 'farm.profile_settings'],
             'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.courses', 'branch.profile_settings'],
             'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.profile_settings'],
@@ -131,6 +132,115 @@ class InventoryApiController extends Controller
         }
         if ($requestedRole !== null && $requestedRole !== '' && $requestedRole !== $auth['role']) return null;
         return in_array($auth['role'], $roles, true) ? $auth['role'] : null;
+    }
+
+    /** List Botkeeping web accounts for a signed-in Smart Water administrator. */
+    public function listBotkeepingAccounts(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request);
+        if ($auth['status'] !== 200) {
+            return $this->accountAuthError($auth);
+        }
+
+        $accounts = User::orderBy('name', 'asc')->orderBy('email', 'asc')
+            ->get(['id', 'name', 'email', 'role', 'created_at', 'updated_at']);
+
+        return $this->json(['data' => $accounts]);
+    }
+
+    /** Create a Botkeeping web account from the signed-in admin app. */
+    public function createBotkeepingAccount(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request);
+        if ($auth['status'] !== 200) {
+            return $this->accountAuthError($auth);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'email' => 'required|email|max:255|unique:users,email',
+            'password' => 'required|string|min:8|max:255',
+            'role' => 'required|in:user,admin,branch_manager,farm_operator',
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $data = [
+            'name' => trim($request->input('name')),
+            'email' => trim($request->input('email')),
+            'password' => bcrypt($request->input('password')),
+            'role' => strtolower(trim($request->input('role'))),
+        ];
+        if (Schema::hasColumn('users', 'access_token')) {
+            $data['access_token'] = str_random(40);
+        }
+
+        $account = User::create($data);
+
+        return $this->json([
+            'message' => 'Botkeeping account created.',
+            'data' => array_intersect_key($account->toArray(), array_flip([
+                'id', 'name', 'email', 'role', 'created_at', 'updated_at',
+            ])),
+        ], 201);
+    }
+
+    /** Update the name, email, and role of a Botkeeping web account. */
+    public function updateBotkeepingAccount(Request $request, $id)
+    {
+        $auth = $this->firebaseAdmin($request);
+        if ($auth['status'] !== 200) {
+            return $this->accountAuthError($auth);
+        }
+
+        $account = User::find($id);
+        if (!$account) {
+            return $this->json(['message' => 'Botkeeping account not found.'], 404);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'email' => 'required|email|max:255|unique:users,email,' . $account->id,
+            'role' => 'required|in:user,admin,branch_manager,farm_operator',
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $newRole = strtolower(trim($request->input('role')));
+        if ($account->hasRole('admin') && $newRole !== 'admin' &&
+            User::whereRaw('LOWER(TRIM(role)) = ?', ['admin'])->count() <= 1) {
+            return $this->json([
+                'message' => 'At least one administrator must remain in Botkeeping.',
+            ], 409);
+        }
+
+        $account->name = trim($request->input('name'));
+        $account->email = trim($request->input('email'));
+        $account->role = $newRole;
+        $account->save();
+
+        return $this->json([
+            'message' => 'Botkeeping account updated.',
+            'data' => array_intersect_key($account->toArray(), array_flip([
+                'id', 'name', 'email', 'role', 'created_at', 'updated_at',
+            ])),
+        ]);
+    }
+
+    private function accountAuthError(array $auth)
+    {
+        $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+        return $this->json([
+            'message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.',
+        ], $status);
     }
 
     /**
