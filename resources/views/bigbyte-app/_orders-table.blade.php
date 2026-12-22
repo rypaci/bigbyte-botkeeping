@@ -193,15 +193,7 @@
                                 <i class="fa fa-eye"></i> View
                             </a>
                             @if($showCancel)
-                                <form method="POST"
-                                      action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/cancel') }}"
-                                      style="display: inline-block; margin: 0;"
-                               onsubmit="return confirm('Cancel order #{{ $orderNumber }}?');">
-                                    {{ csrf_field() }}
-                                    <button type="submit" class="btn btn-danger btn-xs" title="Cancel order">
-                                        <i class="fa fa-times"></i> Cancel
-                                    </button>
-                                </form>
+                                @include('bigbyte-app._cancel-order-modal', ['order' => $order, 'orderNumber' => $orderNumber, 'compact' => true])
                             @endif
                             @if(isset($showDelete) && $showDelete)
                                 <form method="POST"

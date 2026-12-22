@@ -1339,7 +1339,7 @@ class BigbyteAppController extends Controller
         ), 'sales rendering');
     }
 
-    public function cancelOrder($orderId)
+    public function cancelOrder(\Illuminate\Http\Request $request, $orderId)
     {
         $this->authorizeBigbyteAppAccess();
         if (!Schema::hasTable('botkeeping_orders')) {
@@ -1360,7 +1360,16 @@ class BigbyteAppController extends Controller
                 ->with('error', 'Only pending or ongoing orders can be cancelled.');
         }
 
+        $validator = \Validator::make($request->all(), [
+            'cancellation_note' => 'required|string|max:1000',
+        ]);
+        if ($validator->fails()) {
+            return redirect()->back()
+                ->with('error', $validator->errors()->first('cancellation_note'));
+        }
+
         $cancelledAt = date('Y-m-d H:i:s');
+        $cancellationNote = trim((string) $request->input('cancellation_note'));
         $updated = DB::table('botkeeping_orders')
             ->where('firestore_order_id', $orderId)
             ->whereIn('status', $cancelableStatuses)
@@ -1368,7 +1377,7 @@ class BigbyteAppController extends Controller
                 'status' => 'cancelled',
                 'cancelled_at' => $cancelledAt,
                 'cancelled_by' => (string) Auth::id(),
-                'cancellation_note' => 'Cancelled from Botkeeping.',
+                'cancellation_note' => $cancellationNote,
                 'updated_at' => $cancelledAt,
             ]);
         if ($updated !== 1) {

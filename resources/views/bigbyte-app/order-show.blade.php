@@ -12,6 +12,12 @@
     </section>
 
     <section class="content">
+        @if(session('success'))
+            <div class="alert alert-success">{{ session('success') }}</div>
+        @endif
+        @if(session('error'))
+            <div class="alert alert-danger">{{ session('error') }}</div>
+        @endif
         <p>
             <a class="btn btn-default" href="{{ url('bigbyte-app/order-history') }}">
                 <i class="fa fa-arrow-left"></i> Back to orders
@@ -189,14 +195,7 @@
                 </div>
 
                 @if(in_array($status, ['submitted', 'approved', 'item_photo_sent', 'payment_submitted', 'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted', 'delivery_payment_received', 'out_for_delivery'], true))
-                    <form method="POST"
-                          action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/cancel') }}"
-                          onsubmit="return confirm('Cancel order #{{ $order->order_number }}?');">
-                        {{ csrf_field() }}
-                        <button type="submit" class="btn btn-danger">
-                            <i class="fa fa-times"></i> Cancel order
-                        </button>
-                    </form>
+                    @include('bigbyte-app._cancel-order-modal', ['order' => $order, 'orderNumber' => $order->order_number])
                 @endif
             </div>
         </div>
