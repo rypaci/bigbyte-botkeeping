@@ -158,6 +158,11 @@
                 <a href="#"><span>Bigbyte App</span></a>
                 <a href="#" class="sub-dropdown"><i class="fa fa-angle-left pull-right"></i></a>
                 <ul class="treeview-menu">
+                    @if(Auth::user() && Auth::user()->role === 'admin')
+                    <li class="{{ Request::segment(1) === 'bigbyte-app' && Request::segment(2) === 'shop' ? 'active' : '' }}">
+                        <a href="{{ url('bigbyte-app/shop') }}"><span>Shop</span></a>
+                    </li>
+                    @endif
                     <li class="{{ add_active_class($route_uri, 'bigbyte-app/order-history') }}">
                         <a href="{{ url('bigbyte-app/order-history') }}"><span>Orders</span></a>
                     </li>

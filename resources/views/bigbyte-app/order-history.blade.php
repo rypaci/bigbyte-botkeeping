@@ -78,7 +78,7 @@
                             <p class="text-muted">New app orders awaiting farm-operator confirmation will appear here.</p>
                         </div>
                     @else
-                        @include('bigbyte-app._orders-table', ['orders' => $pendingOrders, 'showCancel' => true, 'showDelete' => false])
+                        @include('bigbyte-app._orders-table', ['orders' => $pendingOrders, 'showCancel' => true, 'showDelete' => false, 'showOverride' => $canOverrideOrderPrices])
                     @endif
                 </div>
             </div>

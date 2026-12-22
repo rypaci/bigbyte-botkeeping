@@ -54,6 +54,15 @@
 
         <div class="col-xs-12 col-sm-12 col-md-12 product-input">
             <div class="form-group">
+                <div class="col-sm-2"><strong>Product Description:</strong></div>
+                <div class="col-sm-6">
+                    {!! Form::textarea('description', old('description', $product->description), ['placeholder' => 'Describe this product for customers', 'rows' => 4, 'maxlength' => 255, 'class' => 'form-control']) !!}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xs-12 col-sm-12 col-md-12 product-input">
+            <div class="form-group">
                 <div class="col-sm-2">
                     <strong>Sell Price:</strong>
                 </div>
@@ -69,6 +78,22 @@
                 </div>
                 <div class="col-sm-6">
                     {!! Form::text('cost_price', null, array('placeholder' => 'Cost Price','class' => 'form-control')) !!}
+                </div>
+            </div>
+        </div>
+        <div class="col-xs-12 col-sm-12 col-md-12 product-input">
+            <div class="form-group">
+                <div class="col-sm-2"><strong>Low-stock threshold:</strong></div>
+                <div class="col-sm-6">
+                    {!! Form::number('stock_threshold', old('stock_threshold', $product->stock_threshold), ['min' => 0, 'step' => 1, 'class' => 'form-control']) !!}
+                </div>
+            </div>
+        </div>
+        <div class="col-xs-12 col-sm-12 col-md-12 product-input">
+            <div class="form-group">
+                <div class="col-sm-2"><strong>SKU:</strong></div>
+                <div class="col-sm-6">
+                    {!! Form::text('sku', old('sku', $product->sr_priority), ['placeholder' => 'SKU', 'class' => 'form-control']) !!}
                 </div>
             </div>
         </div>
@@ -107,6 +132,50 @@
                 </div>
             </div>
         </div>
+        @if(!empty($variantsEnabled))
+        <div class="col-xs-12 col-sm-12 col-md-12 product-input">
+            <div class="form-group">
+                <div class="col-sm-2"><strong>Product Variants:</strong></div>
+                <div class="col-sm-6">
+                    <input type="hidden" name="has_variants" value="0">
+                    <label style="font-weight: normal;">
+                        <input type="checkbox" id="has-variants" name="has_variants" value="1"
+                            {{ old('has_variants', $product->has_variants) ? 'checked' : '' }}>
+                        This product has size or type variants
+                    </label>
+                    <div id="variant-editor" style="margin-top: 12px; {{ old('has_variants', $product->has_variants) ? '' : 'display:none;' }}">
+                        <div class="row" style="font-weight: 600; margin: 0 0 6px;">
+                            <div class="col-xs-4">Variant name</div>
+                            <div class="col-xs-3">Price (optional)</div>
+                            <div class="col-xs-3">Stock</div>
+                        </div>
+                        <div id="variant-rows">
+                            @foreach(old('variants', $variants->toArray()) as $index => $variant)
+                                <div class="row variant-row" style="margin-bottom: 8px;">
+                                    <input type="hidden" name="variants[{{ $index }}][id]" value="{{ $variant['id'] ?? '' }}">
+                                    <input type="hidden" class="variant-delete" name="variants[{{ $index }}][_delete]" value="0">
+                                    <div class="col-xs-4">
+                                        <input class="form-control" name="variants[{{ $index }}][variant_name]" value="{{ $variant['variant_name'] ?? '' }}" placeholder="e.g. Medium">
+                                    </div>
+                                    <div class="col-xs-3">
+                                        <input class="form-control" type="number" min="0" step="0.01" name="variants[{{ $index }}][price_override]" value="{{ $variant['price_override'] ?? '' }}" placeholder="Use base price">
+                                    </div>
+                                    <div class="col-xs-3">
+                                        <input class="form-control" type="number" min="0" step="1" name="variants[{{ $index }}][stock_qty]" value="{{ $variant['stock_qty'] ?? 0 }}" placeholder="0">
+                                    </div>
+                                    <div class="col-xs-2">
+                                        <button type="button" class="btn btn-default remove-variant" aria-label="Remove variant">Remove</button>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                        <button type="button" class="btn btn-default" id="add-variant">Add variant</button>
+                        <p class="help-block">Leave the price blank to use the product sell price.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+        @endif
         <div class="col-xs-12 col-sm-12 col-md-12 product-input">
             <div class="form-group">
                 <div class="col-sm-2">
@@ -144,6 +213,35 @@
 @section('footer_script')
 <script>
     $( document ).ready(function() {
+
+        var nextVariantIndex = {{ count(old('variants', $variants->toArray())) }};
+
+        $('#has-variants').on('change', function() {
+            $('#variant-editor').toggle(this.checked);
+        });
+
+        $('#add-variant').on('click', function() {
+            var index = nextVariantIndex++;
+            var row = $('<div class="row variant-row" style="margin-bottom: 8px;">');
+            row.append('<input type="hidden" name="variants[' + index + '][id]" value="">');
+            row.append('<input type="hidden" class="variant-delete" name="variants[' + index + '][_delete]" value="0">');
+            row.append('<div class="col-xs-4"><input class="form-control" name="variants[' + index + '][variant_name]" placeholder="e.g. Medium"></div>');
+            row.append('<div class="col-xs-3"><input class="form-control" type="number" min="0" step="0.01" name="variants[' + index + '][price_override]" placeholder="Use base price"></div>');
+            row.append('<div class="col-xs-3"><input class="form-control" type="number" min="0" step="1" name="variants[' + index + '][stock_qty]" value="0" placeholder="0"></div>');
+            row.append('<div class="col-xs-2"><button type="button" class="btn btn-default remove-variant">Remove</button></div>');
+            $('#variant-rows').append(row);
+        });
+
+        $('#variant-rows').on('click', '.remove-variant', function() {
+            var row = $(this).closest('.variant-row');
+            var id = row.find('input[name$="[id]"]').val();
+            if (id) {
+                row.find('.variant-delete').val('1');
+                row.hide();
+            } else {
+                row.remove();
+            }
+        });
 
         var barcode = $("#barcodeText").val();
 
