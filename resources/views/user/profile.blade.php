@@ -54,6 +54,13 @@ span.spinner {
                         {!! $errors->first('email', '<p class="help-block">:message</p>') !!}
                     </div>
                 </div>
+                <div class="form-group">
+                    {!! Form::label('role', 'Profile role', ['class' => 'col-sm-3 control-label']) !!}
+                    <div class="col-sm-6">
+                        {!! Form::text('role_display', ucfirst(str_replace('_', ' ', (string) $user->role)), ['class' => 'form-control', 'disabled' => 'disabled', 'aria-describedby' => 'profile-role-help']) !!}
+                        <p id="profile-role-help" class="help-block">This role is managed by your Botkeeping administrator.</p>
+                    </div>
+                </div>
                 <div class="form-group {{ $errors->has('password') ? 'has-error' : ''}}">
                     {!! Form::label('password', 'Password', ['class' => 'col-sm-3 control-label']) !!}
                     <div class="col-sm-6">

@@ -31,7 +31,7 @@ class BigbyteAppController extends Controller
     public function shop()
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
             abort(403);
         }
 
@@ -86,7 +86,7 @@ class BigbyteAppController extends Controller
     public function editShopProduct($id)
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
             abort(403);
         }
 
@@ -126,7 +126,7 @@ class BigbyteAppController extends Controller
     public function updateShopProduct(\Illuminate\Http\Request $request, $id)
     {
         $user = Auth::user();
-        if (!$user || $user->role !== 'admin') {
+        if (!$user || strtolower(trim((string) $user->role)) !== 'admin') {
             abort(403);
         }
 
