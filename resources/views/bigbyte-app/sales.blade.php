@@ -13,6 +13,8 @@
         .sales-source-mix .progress { height: 18px; margin-bottom: 6px; border-radius: 9px; }
         .sales-source-mix .progress-bar { line-height: 18px; font-size: 11px; }
         .sales-source-labels { display: flex; justify-content: space-between; color: #5d6875; }
+        .sales-filter-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin: 14px 0 18px; }
+        .sales-filter-bar .form-control { width: auto; min-width: 180px; }
         .sales-chart-box .box-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
         .sales-chart-legend { display: flex; gap: 14px; color: #687587; font-size: 12px; }
         .sales-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
@@ -47,7 +49,7 @@
 <div class="content-wrapper">
     <section class="content-header">
         <h1>Sales</h1>
-        <p>Combined POS and App sales, with source-specific transactions and monthly revenue.</p>
+        <p>Year-to-date sales, recorded expenses, and revenue after expenses for POS and App.</p>
     </section>
 
     <section class="content">
@@ -65,10 +67,27 @@
             </div>
         @else
             <?php
-                $activeSalesSource = isset($_GET['posSalesPage'])
+                $activeSalesSource = isset($source) && in_array($source, ['all', 'pos', 'app'], true)
+                    ? $source
+                    : (isset($_GET['posSalesPage'])
                     ? 'pos'
-                    : (isset($_GET['salesPage']) ? 'app' : 'all');
+                    : (isset($_GET['salesPage']) ? 'app' : 'all'));
             ?>
+            <form method="GET" action="{{ url('bigbyte-app/sales') }}" class="sales-filter-bar">
+                <input type="hidden" name="source" id="sales-filter-source" value="{{ $activeSalesSource }}">
+                <label for="sales-product-filter" class="sr-only">Filter by product</label>
+                <select id="sales-product-filter" name="product_id" class="form-control">
+                    <option value="0">All products</option>
+                    @foreach($salesProducts as $salesProduct)
+                        <option value="{{ $salesProduct->id }}" {{ (int)$selectedProductId === (int)$salesProduct->id ? 'selected' : '' }}>{{ $salesProduct->name }}</option>
+                    @endforeach
+                </select>
+                <label for="sales-date-filter" class="sr-only">Filter by date range</label>
+                <input id="sales-date-filter" name="daterange" type="text" class="form-control" placeholder="Select date range..." value="{{ $dateRangeInput }}" data-start="{{ $dateFrom }}" data-end="{{ $dateTo }}" readonly>
+                <button type="submit" class="btn btn-primary"><i class="fa fa-search"></i> Filter</button>
+                <a class="btn btn-default" href="{{ url('bigbyte-app/sales') }}?source={{ $activeSalesSource }}"><i class="fa fa-refresh"></i> Reset</a>
+                <span class="text-muted">Showing {{ $dateRangeLabel }}</span>
+            </form>
             <ul class="nav nav-pills nav-justified sales-source-tabs" role="tablist">
                 <li class="{{ $activeSalesSource === 'all' ? 'active' : '' }}"><a href="#sales-all" role="tab" data-toggle="tab">All Sales</a></li>
                 <li class="{{ $activeSalesSource === 'pos' ? 'active' : '' }}"><a href="#sales-pos" role="tab" data-toggle="tab">POS</a></li>
@@ -78,11 +97,11 @@
             <div class="tab-content">
                 <div class="tab-pane {{ $activeSalesSource === 'all' ? 'active' : '' }}" id="sales-all">
                     @php
-                        $posShare = $combinedMetrics['total_revenue'] > 0
-                            ? ($combinedMetrics['pos_revenue'] / $combinedMetrics['total_revenue']) * 100
+                        $posShare = $combinedMetrics['total_sales'] > 0
+                            ? ($combinedMetrics['pos_sales'] / $combinedMetrics['total_sales']) * 100
                             : 0;
-                        $appShare = $combinedMetrics['total_revenue'] > 0
-                            ? ($combinedMetrics['app_revenue'] / $combinedMetrics['total_revenue']) * 100
+                        $appShare = $combinedMetrics['total_sales'] > 0
+                            ? ($combinedMetrics['app_sales'] / $combinedMetrics['total_sales']) * 100
                             : 0;
                     @endphp
                     <div class="row">
@@ -90,46 +109,46 @@
                             <div class="info-box bg-aqua sales-summary-card">
                                 <span class="info-box-icon"><i class="fa fa-money"></i></span>
                                 <div class="info-box-content">
-                                    <span class="info-box-text">Combined Revenue</span>
-                                    <span class="info-box-number">&#8369;{{ number_format($combinedMetrics['total_revenue'], 2) }}</span>
-                                    <div class="progress-description">POS + App completed sales</div>
+                                    <span class="info-box-text">Total Sales</span>
+                                    <span class="info-box-number">&#8369;{{ number_format($combinedMetrics['total_sales'], 2) }}</span>
+                                    <div class="progress-description">POS + completed App orders</div>
                                 </div>
                             </div>
                         </div>
                         <div class="col-md-3 col-sm-6 col-xs-12">
-                            <div class="info-box bg-green sales-summary-card">
-                                <span class="info-box-icon"><i class="fa fa-check"></i></span>
+                            <div class="info-box bg-red sales-summary-card">
+                                <span class="info-box-icon"><i class="fa fa-credit-card"></i></span>
                                 <div class="info-box-content">
-                                    <span class="info-box-text">Sales Transactions</span>
-                                    <span class="info-box-number">{{ number_format($combinedMetrics['total_orders']) }}</span>
-                                    <div class="progress-description">{{ number_format($combinedMetrics['app_orders']) }} App · {{ number_format($combinedMetrics['pos_orders']) }} POS</div>
+                                    <span class="info-box-text">Total Expenses</span>
+                                    <span class="info-box-number">&#8369;{{ number_format($combinedMetrics['total_expenses'], 2) }}</span>
+                                    <div class="progress-description">POS expenses + estimated App costs</div>
                                 </div>
                             </div>
                         </div>
                         <div class="col-md-3 col-sm-6 col-xs-12">
                             <div class="info-box bg-blue sales-summary-card">
-                                <span class="info-box-icon"><i class="fa fa-desktop"></i></span>
+                                <span class="info-box-icon"><i class="fa fa-line-chart"></i></span>
                                 <div class="info-box-content">
-                                    <span class="info-box-text">POS Revenue</span>
-                                    <span class="info-box-number">&#8369;{{ number_format($posMetrics['total_revenue'], 2) }}</span>
-                                    <div class="progress-description">{{ number_format($posMetrics['total_orders']) }} transactions</div>
+                                    <span class="info-box-text">Total Revenue</span>
+                                    <span class="info-box-number">&#8369;{{ number_format($combinedMetrics['total_revenue'], 2) }}</span>
+                                    <div class="progress-description">Total sales minus total expenses</div>
                                 </div>
                             </div>
                         </div>
                         <div class="col-md-3 col-sm-6 col-xs-12">
                             <div class="info-box bg-purple sales-summary-card">
-                                <span class="info-box-icon"><i class="fa fa-mobile"></i></span>
+                                <span class="info-box-icon"><i class="fa fa-shopping-cart"></i></span>
                                 <div class="info-box-content">
-                                    <span class="info-box-text">App Revenue</span>
-                                    <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_revenue'], 2) }}</span>
-                                    <div class="progress-description">{{ number_format($salesMetrics['total_orders']) }} completed orders</div>
+                                    <span class="info-box-text">Transactions</span>
+                                    <span class="info-box-number">{{ number_format($combinedMetrics['total_orders']) }}</span>
+                                    <div class="progress-description">{{ number_format($combinedMetrics['app_orders']) }} App and {{ number_format($combinedMetrics['pos_orders']) }} POS</div>
                                 </div>
                             </div>
                         </div>
                     </div>
 
                     <div class="box box-default">
-                        <div class="box-header with-border"><h3 class="box-title">Revenue by Source</h3></div>
+                        <div class="box-header with-border"><h3 class="box-title">Sales by Source</h3></div>
                         <div class="box-body">
                             @if(!$posTablesReady)
                                 <div class="alert alert-warning">POS data is unavailable; the combined totals currently show App sales only.</div>
@@ -143,18 +162,22 @@
                                     <div class="progress-bar bg-purple" role="progressbar" aria-valuenow="{{ round($appShare) }}" aria-valuemin="0" aria-valuemax="100" style="width: {{ $appShare }}%;">App {{ round($appShare) }}%</div>
                                 </div>
                                 <div class="sales-source-labels">
-                                    <span>POS: &#8369;{{ number_format($combinedMetrics['pos_revenue'], 2) }}</span>
-                                    <span>App: &#8369;{{ number_format($combinedMetrics['app_revenue'], 2) }}</span>
+                                    <span>POS: &#8369;{{ number_format($combinedMetrics['pos_sales'], 2) }}</span>
+                                    <span>App: &#8369;{{ number_format($combinedMetrics['app_sales'], 2) }}</span>
                                 </div>
                             </div>
                         </div>
                     </div>
 
                     @include('bigbyte-app._sales-monthly-chart', [
-                        'chartTitle' => 'Monthly Revenue by Source · ' . $currentYear,
+                        'chartTitle' => 'Monthly Sales, Expenses, and Revenue · ' . $dateRangeLabel,
                         'chartSeries' => [
-                            'POS' => ['values' => $posMonthlyRevenue, 'color' => '#3c8dbc'],
-                            'App' => ['values' => $appMonthlyRevenue, 'color' => '#605ca8'],
+                            'POS Sales' => ['values' => $posMonthlySales, 'color' => '#3c8dbc'],
+                            'POS Expenses' => ['values' => $posMonthlyExpenses, 'color' => '#dd4b39'],
+                            'POS Revenue' => ['values' => $posMonthlyRevenue, 'color' => '#00a65a'],
+                            'App Sales' => ['values' => $appMonthlySales, 'color' => '#605ca8'],
+                            'App Est. Cost' => ['values' => $appMonthlyExpenses, 'color' => '#f39c12'],
+                            'App Revenue' => ['values' => $appMonthlyRevenue, 'color' => '#00c0ef'],
                         ],
                     ])
                 </div>
@@ -170,9 +193,29 @@
                                 <div class="info-box bg-blue sales-summary-card">
                                     <span class="info-box-icon"><i class="fa fa-money"></i></span>
                                     <div class="info-box-content">
+                                        <span class="info-box-text">Total POS Sales</span>
+                                        <span class="info-box-number">&#8369;{{ number_format($posMetrics['total_sales'], 2) }}</span>
+                                        <div class="progress-description">All POS transactions</div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-4 col-sm-6 col-xs-12">
+                                <div class="info-box bg-red sales-summary-card">
+                                    <span class="info-box-icon"><i class="fa fa-credit-card"></i></span>
+                                    <div class="info-box-content">
+                                        <span class="info-box-text">POS Expenses</span>
+                                        <span class="info-box-number">&#8369;{{ number_format($posMetrics['total_expenses'], 2) }}</span>
+                                        <div class="progress-description">Recorded POS expenses</div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-4 col-sm-6 col-xs-12">
+                                <div class="info-box bg-green sales-summary-card">
+                                    <span class="info-box-icon"><i class="fa fa-line-chart"></i></span>
+                                    <div class="info-box-content">
                                         <span class="info-box-text">POS Revenue</span>
                                         <span class="info-box-number">&#8369;{{ number_format($posMetrics['total_revenue'], 2) }}</span>
-                                        <div class="progress-description">All POS transactions</div>
+                                        <div class="progress-description">Sales minus recorded expenses</div>
                                     </div>
                                 </div>
                             </div>
@@ -213,8 +256,12 @@
                             </div>
                         </div>
                         @include('bigbyte-app._sales-monthly-chart', [
-                            'chartTitle' => 'Monthly POS Revenue · ' . $currentYear,
-                            'chartSeries' => ['POS' => ['values' => $posMonthlyRevenue, 'color' => '#3c8dbc']],
+                            'chartTitle' => 'Monthly POS Sales, Expenses, and Revenue · ' . $dateRangeLabel,
+                            'chartSeries' => [
+                                'Sales' => ['values' => $posMonthlySales, 'color' => '#3c8dbc'],
+                                'Expenses' => ['values' => $posMonthlyExpenses, 'color' => '#dd4b39'],
+                                'Revenue' => ['values' => $posMonthlyRevenue, 'color' => '#00a65a'],
+                            ],
                         ])
                         <div class="box box-primary">
                             <div class="box-header with-border">
@@ -244,7 +291,7 @@
                                                         <td><strong>#{{ $posSale->id }}</strong></td>
                                                         <td>{{ $posCustomer }}</td>
                                                         <td><span class="label label-{{ $posStatusClass }}">{{ $posStatus }}</span></td>
-                                                        <td class="text-right">&#8369;{{ number_format((float) ($posSale->amount_due ?: 0), 2) }}</td>
+                                                        <td class="text-right">&#8369;{{ number_format(isset($posSale->filtered_amount) ? (float) $posSale->filtered_amount : (float) ($posSale->amount_due ?: 0), 2) }}</td>
                                                         <td class="text-right">&#8369;{{ number_format((float) ($posSale->amt_balance ?: 0), 2) }}</td>
                                                         <td>{{ !empty($posSale->sales_date) ? date('M d, Y', strtotime($posSale->sales_date)) : '—' }}</td>
                                                     </tr>
@@ -252,7 +299,7 @@
                                             </tbody>
                                         </table>
                                     </div>
-                                    <div class="text-center">{!! $posSales->render() !!}</div>
+                                    <div class="text-center">{!! $posSales->appends(request()->except('posSalesPage'))->render() !!}</div>
                                 @endif
                             </div>
                         </div>
@@ -270,9 +317,29 @@
                     <div class="info-box bg-aqua">
                         <span class="info-box-icon"><i class="fa fa-money"></i></span>
                         <div class="info-box-content">
-                            <span class="info-box-text">Total Sales Revenue</span>
-                            <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_revenue'], 2) }}</span>
+                            <span class="info-box-text">App Total Sales</span>
+                            <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_sales'], 2) }}</span>
                             <div class="progress-description">{{ number_format($salesMetrics['total_orders']) }} completed orders</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 col-sm-6 col-xs-12">
+                    <div class="info-box bg-red">
+                        <span class="info-box-icon"><i class="fa fa-credit-card"></i></span>
+                        <div class="info-box-content">
+                            <span class="info-box-text">Estimated Product Cost</span>
+                            <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_expenses'], 2) }}</span>
+                            <div class="progress-description">{{ $appCostAvailable ? 'Estimated: current product cost × completed quantity' : 'Product cost data is unavailable' }}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 col-sm-6 col-xs-12">
+                    <div class="info-box bg-green">
+                        <span class="info-box-icon"><i class="fa fa-line-chart"></i></span>
+                        <div class="info-box-content">
+                            <span class="info-box-text">App Revenue</span>
+                            <span class="info-box-number">&#8369;{{ number_format($salesMetrics['total_revenue'], 2) }}</span>
+                            <div class="progress-description">Sales minus estimated product cost</div>
                         </div>
                     </div>
                 </div>
@@ -299,8 +366,12 @@
             </div>
 
             @include('bigbyte-app._sales-monthly-chart', [
-                'chartTitle' => 'Monthly App Revenue · ' . $currentYear,
-                'chartSeries' => ['App' => ['values' => $appMonthlyRevenue, 'color' => '#605ca8']],
+                'chartTitle' => 'Monthly App Sales, Estimated Cost, and Revenue · ' . $dateRangeLabel,
+                'chartSeries' => [
+                    'Sales' => ['values' => $appMonthlySales, 'color' => '#605ca8'],
+                    'Estimated Cost' => ['values' => $appMonthlyExpenses, 'color' => '#f39c12'],
+                    'Revenue' => ['values' => $appMonthlyRevenue, 'color' => '#00a65a'],
+                ],
             ])
 
             <div class="callout callout-warning">
@@ -440,7 +511,7 @@
                                 </tbody>
                             </table>
                         </div>
-                        <div class="text-center">{!! $orders->render() !!}</div>
+                        <div class="text-center">{!! $orders->appends(request()->except('salesPage'))->render() !!}</div>
                     @endif
                 </div>
             </div>
@@ -450,4 +521,35 @@
         @endif
     </section>
 </div>
+@endsection
+
+@section('footer_script_preload')
+    @parent
+    <script src="https://cdn.jsdelivr.net/momentjs/latest/moment.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.min.js"></script>
+@endsection
+
+@section('footer_script')
+    @parent
+    <script>
+        $(function () {
+            var $dateFilter = $('#sales-date-filter');
+            if ($dateFilter.length && $.fn.daterangepicker) {
+                $dateFilter.daterangepicker({
+                    startDate: moment($dateFilter.data('start')),
+                    endDate: moment($dateFilter.data('end')),
+                    autoUpdateInput: true,
+                    locale: { format: 'MM/DD/YYYY', cancelLabel: 'Clear' }
+                });
+                $dateFilter.on('cancel.daterangepicker', function () {
+                    $(this).val('');
+                });
+            }
+
+            $('a[data-toggle="tab"][href^="#sales-"]').on('shown.bs.tab', function () {
+                var source = $(this).attr('href').replace('#sales-', '');
+                $('#sales-filter-source').val(source);
+            });
+        });
+    </script>
 @endsection

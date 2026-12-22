@@ -109,6 +109,16 @@
         }
     }, true);
 
+    document.querySelectorAll('.alert.alert-success').forEach(function (alert) {
+        window.setTimeout(function () {
+            alert.style.transition = 'opacity 250ms ease';
+            alert.style.opacity = '0';
+            window.setTimeout(function () {
+                if (alert.parentNode) alert.parentNode.removeChild(alert);
+            }, 300);
+        }, 5000);
+    });
+
     window.addEventListener('load', function () {
         try {
             var savedPosition = parseInt(sessionStorage.getItem(storageKey), 10);

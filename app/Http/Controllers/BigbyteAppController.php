@@ -28,6 +28,260 @@ class BigbyteAppController extends Controller
         $this->middleware('auth');
     }
 
+    public function shop()
+    {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
+
+        $products = DB::table('products as p')
+            ->leftJoin('vendors as v', 'v.id', '=', 'p.vendor_id')
+            ->select(
+                'p.id',
+                'p.name',
+                'p.description',
+                'p.price',
+                'p.cost_price',
+                'p.inventory_status',
+                'p.stock_threshold',
+                'p.sr_priority',
+                'p.barcode',
+                'p.signature_product',
+                Schema::hasColumn('products', 'has_variants')
+                    ? 'p.has_variants'
+                    : DB::raw('0 as has_variants'),
+                'v.first_name',
+                'v.last_name',
+                'v.company_name'
+            )
+            ->orderBy('p.name', 'asc')
+            ->paginate(24);
+
+        $productIds = $products->pluck('id')->all();
+        $imagesByProduct = empty($productIds)
+            ? collect()
+            : \App\AllImages::where('keys', 'prod_img')
+                ->whereIn('foreign_id', $productIds)
+                ->orderBy('id', 'desc')
+                ->get()
+                ->filter(function ($image) {
+                    return $image->image_name &&
+                        File::exists(public_path('uploads/images/' . $image->image_name));
+                })
+                ->groupBy('foreign_id');
+        $variantsByProduct = Schema::hasTable('product_variants') && !empty($productIds)
+            ? collect(DB::table('product_variants')
+                ->whereIn('product_id', $productIds)
+                ->orderBy('variant_name', 'asc')
+                ->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty']))
+                ->groupBy('product_id')
+            : collect();
+
+        return view('bigbyte-app.shop', compact(
+            'products', 'imagesByProduct', 'variantsByProduct'
+        ));
+    }
+
+    public function editShopProduct($id)
+    {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
+
+        $product = \App\Product::findOrFail($id);
+        $variantsReady = Schema::hasColumn('products', 'has_variants') &&
+            Schema::hasTable('product_variants');
+        $variants = $variantsReady
+            ? \App\ProductVariant::where('product_id', $id)->orderBy('id')->get()
+            : collect();
+        $vendors = DB::table('vendors')
+            ->whereIn('vendors_status', [' ', 'Active'])
+            ->orderBy('first_name', 'asc')
+            ->orderBy('company_name', 'asc')
+            ->get();
+        $recommendationsReady = Schema::hasTable('product_recommendations');
+        $activeProducts = DB::table('products')
+            ->where('inventory_status', 'Active')
+            ->where('id', '!=', $id)
+            ->orderBy('name', 'asc')
+            ->get(['id', 'name', 'price']);
+        $selectedRecommendationIds = $recommendationsReady
+            ? collect(DB::table('product_recommendations')
+                ->where('product_id', $id)
+                ->pluck('recommended_product_id'))
+                ->map(function ($recommendationId) {
+                    return (int) $recommendationId;
+                })
+                ->all()
+            : [];
+
+        return view('bigbyte-app.edit-product', compact(
+            'product', 'variants', 'variantsReady', 'vendors', 'activeProducts',
+            'recommendationsReady', 'selectedRecommendationIds'
+        ));
+    }
+
+    public function updateShopProduct(\Illuminate\Http\Request $request, $id)
+    {
+        $user = Auth::user();
+        if (!$user || $user->role !== 'admin') {
+            abort(403);
+        }
+
+        $validator = \Validator::make($request->all(), [
+            'name' => 'required|max:255',
+            'description' => 'sometimes|max:255',
+            'vendor_id' => 'required|integer|exists:vendors,id',
+            'cost_price' => 'required|numeric|min:0|max:99999999.99',
+            'price' => 'required|numeric|min:0|max:99999999.99',
+            'stock_threshold' => 'required|integer|min:0',
+            'sku' => 'sometimes|string|max:255',
+            'inventory_status' => 'required|in:Active,Inactive',
+            'signature_product' => 'required|in:Yes,No',
+            'barcode' => 'sometimes|string|max:255',
+            'has_variants' => 'sometimes|boolean',
+            'variants' => 'sometimes|array',
+            'variants.*.id' => 'sometimes|integer',
+            'variants.*.variant_name' => 'sometimes|string|max:100|distinct',
+            'variants.*.price_override' => 'sometimes|numeric|min:0.01|max:99999999.99',
+            'variants.*.stock_qty' => 'sometimes|integer|min:0',
+            'variants.*._delete' => 'sometimes|boolean',
+            'recommended_product_ids' => 'sometimes|array',
+            'recommended_product_ids.*' => 'integer|exists:products,id',
+        ]);
+
+        if ($validator->fails()) {
+            return redirect()->back()->withErrors($validator)->withInput();
+        }
+
+        $product = \App\Product::findOrFail($id);
+        $variantsReady = Schema::hasColumn('products', 'has_variants') &&
+            Schema::hasTable('product_variants');
+        $hasVariants = $variantsReady && filter_var(
+            $request->input('has_variants', false),
+            FILTER_VALIDATE_BOOLEAN
+        );
+        $variantNames = [];
+        if ($hasVariants) {
+            $activeVariantCount = 0;
+            foreach ($request->input('variants', []) as $index => $variant) {
+                if (!empty($variant['_delete'])) continue;
+                $name = trim((string) ($variant['variant_name'] ?? ''));
+                if ($name === '') {
+                    return redirect()->back()->withInput()->withErrors([
+                        "variants.$index.variant_name" => 'Enter a name for each variant.',
+                    ]);
+                }
+                $normalizedName = strtolower($name);
+                if (in_array($normalizedName, $variantNames, true)) {
+                    return redirect()->back()->withInput()->withErrors([
+                        "variants.$index.variant_name" => 'Each variant must have a different name.',
+                    ]);
+                }
+                $variantNames[] = $normalizedName;
+                $activeVariantCount++;
+            }
+            if ($activeVariantCount === 0) {
+                return redirect()->back()->withInput()->withErrors([
+                    'variants' => 'Add at least one variant before saving this product.',
+                ]);
+            }
+        }
+
+        $recommendationIds = [];
+        $updateRecommendations = $request->has('recommendations_submitted') &&
+            Schema::hasTable('product_recommendations');
+        if ($updateRecommendations) {
+            $recommendationIds = array_values(array_unique(array_map(
+                'intval',
+                $request->input('recommended_product_ids', [])
+            )));
+            $validRecommendationIds = empty($recommendationIds)
+                ? []
+                : DB::table('products')
+                    ->whereIn('id', $recommendationIds)
+                    ->where('inventory_status', 'Active')
+                    ->where('id', '!=', $id)
+                    ->pluck('id');
+            if (!empty($recommendationIds)) {
+                $validRecommendationIds = collect($validRecommendationIds)
+                    ->map(function ($recommendationId) {
+                        return (int) $recommendationId;
+                    })
+                    ->all();
+            }
+            if (count($validRecommendationIds) !== count($recommendationIds)) {
+                return redirect()->back()->withInput()->withErrors([
+                    'recommended_product_ids' => 'Recommendations must be different active products.',
+                ]);
+            }
+        }
+
+        DB::transaction(function () use (
+            $request, $product, $id, $variantsReady, $hasVariants,
+            $updateRecommendations, $recommendationIds
+        ) {
+            $product->name = trim($request->input('name'));
+            $product->description = trim((string) $request->input('description', ''));
+            $product->vendor_id = $request->input('vendor_id');
+            $product->cost_price = $request->input('cost_price');
+            $product->price = $request->input('price');
+            $product->stock_threshold = $request->input('stock_threshold');
+            $product->sr_priority = $request->input('sku', '');
+            $product->inventory_status = $request->input('inventory_status');
+            $product->signature_product = $request->input('signature_product');
+            $product->barcode = $request->input('barcode', '');
+            if ($variantsReady) $product->has_variants = $hasVariants;
+            $product->save();
+
+            if ($variantsReady && !$hasVariants) {
+                \App\ProductVariant::where('product_id', $id)->delete();
+            } elseif ($variantsReady) {
+                foreach ($request->input('variants', []) as $variant) {
+                    $variantId = $variant['id'] ?? null;
+                    if (!empty($variant['_delete'])) {
+                        if ($variantId) {
+                            \App\ProductVariant::where('product_id', $id)
+                                ->where('id', $variantId)->delete();
+                        }
+                        continue;
+                    }
+                    $data = [
+                        'variant_name' => trim($variant['variant_name']),
+                        'price_override' => ($variant['price_override'] ?? '') !== ''
+                            ? $variant['price_override'] : null,
+                        'stock_qty' => (int) ($variant['stock_qty'] ?? 0),
+                    ];
+                    if ($variantId) {
+                        \App\ProductVariant::where('product_id', $id)
+                            ->where('id', $variantId)->update($data);
+                    } else {
+                        \App\ProductVariant::create(array_merge(
+                            ['product_id' => $id], $data
+                        ));
+                    }
+                }
+            }
+
+            if ($updateRecommendations) {
+                DB::table('product_recommendations')->where('product_id', $id)->delete();
+                $now = date('Y-m-d H:i:s');
+                foreach ($recommendationIds as $recommendationId) {
+                    DB::table('product_recommendations')->insert([
+                        'product_id' => $id,
+                        'recommended_product_id' => $recommendationId,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+        });
+
+        return redirect('bigbyte-app/shop')->with('success', 'Shop product updated.');
+    }
+
     public function orderHistory()
     {
         $user = Auth::user();
@@ -39,7 +293,9 @@ class BigbyteAppController extends Controller
             return $this->orderPageFailure('order-history schema check', $error);
         }
         $canOverrideOrderPrices = $canOverrideOrderPrices && $tablesReady &&
-            Schema::hasColumn('botkeeping_orders', 'price_override');
+            Schema::hasColumn('botkeeping_orders', 'price_override') &&
+            Schema::hasColumn('botkeeping_order_items', 'base_unit_price') &&
+            Schema::hasColumn('botkeeping_order_items', 'base_line_total');
         $pendingOrders = null;
         $ongoingOrders = null;
         $completedOrders = null;
@@ -585,21 +841,32 @@ class BigbyteAppController extends Controller
         if (!Schema::hasTable('botkeeping_stock_requests')) {
             return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request table is missing.');
         }
-        $row = DB::table('botkeeping_stock_requests')->where('id', $id)->first();
-        if (!$row) {
-            abort(404);
+
+        try {
+            DB::transaction(function () use ($id, $user) {
+                $row = DB::table('botkeeping_stock_requests')->where('id', (int) $id)->lockForUpdate()->first();
+                if (!$row) {
+                    throw new \RuntimeException('Stock request not found.');
+                }
+                if ((string) $row->status !== 'pending') {
+                    throw new \RuntimeException('Only pending stock requests can be rejected.');
+                }
+
+                DB::table('botkeeping_stock_requests')->where('id', (int) $id)->update([
+                    'status' => 'rejected',
+                    'reviewed_by' => $user->id,
+                    'reviewed_by_name' => $user->name,
+                    'reviewed_at' => date('Y-m-d H:i:s'),
+                    'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+            });
+        } catch (\RuntimeException $error) {
+            return redirect('bigbyte-app/stock-requests')->with('error', $error->getMessage());
+        } catch (\Exception $error) {
+            Log::error('Stock request reject failed: ' . $error->getMessage());
+            return redirect('bigbyte-app/stock-requests')->with('error', 'Could not reject the stock request.');
         }
-        if ((string) $row->status !== 'pending') {
-            return redirect('bigbyte-app/stock-requests')->with('error', 'Only pending stock requests can be rejected.');
-        }
-        $user = Auth::user();
-        DB::table('botkeeping_stock_requests')->where('id', $id)->update([
-            'status' => 'rejected',
-            'reviewed_by' => $user ? $user->id : null,
-            'reviewed_by_name' => $user ? $user->name : null,
-            'reviewed_at' => date('Y-m-d H:i:s'),
-            'updated_at' => date('Y-m-d H:i:s'),
-        ]);
+
         return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request rejected.');
     }
 
@@ -618,9 +885,76 @@ class BigbyteAppController extends Controller
         $ordersLoadError = false;
         $posLoadError = false;
         $currentYear = (int) date('Y');
-        $appMonthlyRevenue = array_fill(0, 12, 0.0);
-        $posMonthlyRevenue = array_fill(0, 12, 0.0);
+        $salesProducts = Schema::hasTable('products')
+            ? DB::table('products')->orderBy('name')->get(['id', 'name'])
+            : collect();
+        $selectedProductId = (int) request()->input('product_id', 0);
+        $source = request()->input('source', 'all');
+        if (!in_array($source, ['all', 'pos', 'app'], true)) {
+            $source = 'all';
+        }
+        $dateRangeInput = trim((string) request()->input('daterange', ''));
+        $dateFrom = date('Y-01-01');
+        $dateTo = date('Y-m-d');
+        if ($dateRangeInput !== '') {
+            $dateParts = explode(' - ', $dateRangeInput);
+            if (count($dateParts) === 2) {
+                try {
+                    $dateFrom = \Carbon\Carbon::parse(trim($dateParts[0]))->format('Y-m-d');
+                    $dateTo = \Carbon\Carbon::parse(trim($dateParts[1]))->format('Y-m-d');
+                } catch (\Exception $error) {
+                    $dateRangeInput = '';
+                }
+            } else {
+                $dateRangeInput = '';
+            }
+        }
+        if ($dateFrom > $dateTo) {
+            $swap = $dateFrom;
+            $dateFrom = $dateTo;
+            $dateTo = $swap;
+        }
+        if ($selectedProductId > 0 && !Schema::hasTable('products')) {
+            $selectedProductId = 0;
+        } elseif ($selectedProductId > 0 && !DB::table('products')->where('id', $selectedProductId)->exists()) {
+            $selectedProductId = 0;
+        }
+        $dateRangeLabel = \Carbon\Carbon::parse($dateFrom)->format('M j, Y') . ' – ' . \Carbon\Carbon::parse($dateTo)->format('M j, Y');
+        $chartMonths = array();
+        $chartMonthIndexes = array();
+        $chartMonth = \Carbon\Carbon::parse($dateFrom)->startOfMonth();
+        $lastChartMonth = \Carbon\Carbon::parse($dateTo)->startOfMonth();
+        while ($chartMonth->lte($lastChartMonth)) {
+            $chartMonthIndexes[$chartMonth->format('Y-m')] = count($chartMonths);
+            $chartMonths[] = date('Y', strtotime($dateFrom)) !== date('Y', strtotime($dateTo))
+                ? $chartMonth->format('M Y')
+                : $chartMonth->format('M');
+            $chartMonth->addMonth();
+        }
+        $applyDateFilter = function ($query, $column) use ($dateFrom, $dateTo) {
+            return $query->whereDate($column, '>=', $dateFrom)->whereDate($column, '<=', $dateTo);
+        };
+        $applyAppProductFilter = function ($query, $orderColumn) use ($selectedProductId) {
+            if ($selectedProductId > 0) {
+                $query->whereExists(function ($items) use ($selectedProductId, $orderColumn) {
+                    $items->select(DB::raw(1))
+                        ->from('botkeeping_order_items as filter_item')
+                        ->whereRaw('filter_item.firestore_order_id = ' . $orderColumn)
+                        ->where('filter_item.product_id', $selectedProductId);
+                });
+            }
+            return $query;
+        };
+        $appMonthlySales = array_fill(0, count($chartMonths), 0.0);
+        $appMonthlyRevenue = array_fill(0, count($chartMonths), 0.0);
+        $appMonthlyExpenses = array_fill(0, count($chartMonths), 0.0);
+        $posMonthlySales = array_fill(0, count($chartMonths), 0.0);
+        $posMonthlyRevenue = array_fill(0, count($chartMonths), 0.0);
+        $posMonthlyExpenses = array_fill(0, count($chartMonths), 0.0);
+        $appCostAvailable = false;
         $salesMetrics = [
+            'total_sales' => 0.0,
+            'total_expenses' => 0.0,
             'total_revenue' => 0.0,
             'total_orders' => 0,
             'delivered' => ['count' => 0, 'revenue' => 0.0],
@@ -631,6 +965,8 @@ class BigbyteAppController extends Controller
             'rejected' => ['count' => 0, 'revenue' => 0.0],
         ];
         $posMetrics = [
+            'total_sales' => 0.0,
+            'total_expenses' => 0.0,
             'total_revenue' => 0.0,
             'total_orders' => 0,
             'outstanding' => 0.0,
@@ -644,14 +980,48 @@ class BigbyteAppController extends Controller
 
         if ($tablesReady) {
             try {
-                $orders = DB::table('botkeeping_orders')
-                    ->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
+                $orderListQuery = DB::table('botkeeping_orders');
+                $applyDateFilter($orderListQuery, 'ordered_at');
+                $applyAppProductFilter($orderListQuery, 'botkeeping_orders.firestore_order_id');
+                $orders = $orderListQuery->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
                     ->orderBy('ordered_at', 'desc')
                     ->paginate(25, ['*'], 'salesPage');
+                if ($selectedProductId > 0 && $orders->count() > 0) {
+                    $orderIds = array();
+                    foreach ($orders as $order) {
+                        $orderIds[] = $order->firestore_order_id;
+                    }
+                    $selectedOrderTotals = DB::table('botkeeping_order_items')
+                        ->select('firestore_order_id', DB::raw('SUM(line_total) as selected_total'))
+                        ->whereIn('firestore_order_id', $orderIds)
+                        ->where('product_id', $selectedProductId)
+                        ->groupBy('firestore_order_id')
+                        ->get();
+                    $selectedOrderTotalsById = array();
+                    foreach ($selectedOrderTotals as $selectedOrderTotal) {
+                        $selectedOrderTotalsById[(string) $selectedOrderTotal->firestore_order_id] = (float) $selectedOrderTotal->selected_total;
+                    }
+                    foreach ($orders as $order) {
+                        $order->total = isset($selectedOrderTotalsById[(string) $order->firestore_order_id])
+                            ? $selectedOrderTotalsById[(string) $order->firestore_order_id]
+                            : 0.0;
+                    }
+                }
 
-                $metrics = DB::table('botkeeping_orders')
-                    ->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
-                    ->get(['status', 'total', 'fulfillment']);
+                $metricsQuery = DB::table('botkeeping_orders as app_order');
+                $applyDateFilter($metricsQuery, 'app_order.ordered_at');
+                if ($selectedProductId > 0) {
+                    $metricsQuery->join('botkeeping_order_items as selected_item', function ($join) {
+                        $join->on('selected_item.firestore_order_id', '=', 'app_order.firestore_order_id');
+                    })->where('selected_item.product_id', $selectedProductId)
+                        ->select('app_order.firestore_order_id', 'app_order.status', 'app_order.fulfillment', DB::raw('SUM(selected_item.line_total) as total'))
+                        ->groupBy('app_order.firestore_order_id', 'app_order.status', 'app_order.fulfillment');
+                } else {
+                    $metricsQuery->select('app_order.status', 'app_order.total', 'app_order.fulfillment');
+                }
+                $metrics = $metricsQuery
+                    ->whereIn('app_order.status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
+                    ->get();
 
                 foreach ($metrics as $m) {
                     $total = (float) ($m->total ?: 0);
@@ -666,7 +1036,7 @@ class BigbyteAppController extends Controller
                     }
 
                     if (isset($salesMetrics[$bucket])) {
-                        $salesMetrics['total_revenue'] += $total;
+                        $salesMetrics['total_sales'] += $total;
                         $salesMetrics['total_orders']++;
                         $salesMetrics[$bucket]['count']++;
                         $salesMetrics[$bucket]['revenue'] += $total;
@@ -675,6 +1045,43 @@ class BigbyteAppController extends Controller
                         $nonSalesMetrics[$bucket]['revenue'] += $total;
                     }
                 }
+
+                // App orders don't have a separate expense ledger. Estimate their
+                // direct product cost from the current product cost_price.
+                if (Schema::hasTable('products') &&
+                    Schema::hasColumn('products', 'cost_price') &&
+                    Schema::hasColumn('botkeeping_order_items', 'product_id') &&
+                    Schema::hasColumn('botkeeping_order_items', 'quantity')) {
+                    $appCostAvailable = true;
+                    $appCostQuery = DB::table('botkeeping_order_items as item')
+                        ->join('botkeeping_orders as app_order', 'app_order.firestore_order_id', '=', 'item.firestore_order_id')
+                        ->join('products as product', 'product.id', '=', 'item.product_id')
+                        ->whereIn('app_order.status', ['delivered', 'pickedup'])
+                        ->whereBetween('app_order.ordered_at', [$dateFrom . ' 00:00:00', $dateTo . ' 23:59:59']);
+                    if ($selectedProductId > 0) {
+                        $appCostQuery->where('item.product_id', $selectedProductId);
+                    }
+                    $salesMetrics['total_expenses'] = (float) $appCostQuery
+                        ->sum(DB::raw('COALESCE(product.cost_price, 0) * item.quantity'));
+
+                    $monthlyCostQuery = DB::table('botkeeping_order_items as item')
+                        ->join('botkeeping_orders as app_order', 'app_order.firestore_order_id', '=', 'item.firestore_order_id')
+                        ->join('products as product', 'product.id', '=', 'item.product_id')
+                        ->select(DB::raw('DATE_FORMAT(app_order.ordered_at, "%Y-%m") as sale_month'), DB::raw('SUM(COALESCE(product.cost_price, 0) * item.quantity) as expenses'))
+                        ->whereBetween('app_order.ordered_at', [$dateFrom . ' 00:00:00', $dateTo . ' 23:59:59'])
+                        ->whereIn('app_order.status', ['delivered', 'pickedup']);
+                    if ($selectedProductId > 0) {
+                        $monthlyCostQuery->where('item.product_id', $selectedProductId);
+                    }
+                    $monthlyCostRows = $monthlyCostQuery->groupBy(DB::raw('DATE_FORMAT(app_order.ordered_at, "%Y-%m")'))->get();
+                    foreach ($monthlyCostRows as $monthlyCostRow) {
+                        $monthIndex = isset($chartMonthIndexes[$monthlyCostRow->sale_month]) ? $chartMonthIndexes[$monthlyCostRow->sale_month] : -1;
+                        if ($monthIndex >= 0 && $monthIndex < count($chartMonths)) {
+                            $appMonthlyExpenses[$monthIndex] = (float) $monthlyCostRow->expenses;
+                        }
+                    }
+                }
+                $salesMetrics['total_revenue'] = $salesMetrics['total_sales'] - $salesMetrics['total_expenses'];
 
                 $orderIds = array();
                 foreach ($orders as $order) {
@@ -690,6 +1097,9 @@ class BigbyteAppController extends Controller
                     $items = $itemsQuery->get();
 
                     foreach ($items as $item) {
+                        if ($selectedProductId > 0 && (int) $item->product_id !== $selectedProductId) {
+                            continue;
+                        }
                         if (!isset($ordersItems[$item->firestore_order_id])) {
                             $ordersItems[$item->firestore_order_id] = array();
                         }
@@ -697,23 +1107,34 @@ class BigbyteAppController extends Controller
                     }
                 }
 
-                $monthlyRows = DB::table('botkeeping_orders')
-                    ->select(DB::raw('MONTH(ordered_at) as sale_month'), DB::raw('SUM(total) as revenue'))
-                    ->whereRaw('YEAR(ordered_at) = ?', [$currentYear])
-                    ->whereIn('status', ['delivered', 'pickedup'])
-                    ->groupBy(DB::raw('MONTH(ordered_at)'))
+                $monthlyQuery = DB::table('botkeeping_orders as app_order');
+                $applyDateFilter($monthlyQuery, 'app_order.ordered_at');
+                if ($selectedProductId > 0) {
+                    $monthlyQuery->join('botkeeping_order_items as selected_item', 'selected_item.firestore_order_id', '=', 'app_order.firestore_order_id')
+                        ->where('selected_item.product_id', $selectedProductId)
+                        ->select(DB::raw('DATE_FORMAT(app_order.ordered_at, "%Y-%m") as sale_month'), DB::raw('SUM(selected_item.line_total) as revenue'));
+                } else {
+                    $monthlyQuery->select(DB::raw('DATE_FORMAT(app_order.ordered_at, "%Y-%m") as sale_month'), DB::raw('SUM(app_order.total) as revenue'));
+                }
+                $monthlyRows = $monthlyQuery->whereIn('app_order.status', ['delivered', 'pickedup'])
+                    ->groupBy(DB::raw('DATE_FORMAT(app_order.ordered_at, "%Y-%m")'))
                     ->get();
                 foreach ($monthlyRows as $monthlyRow) {
-                    $monthIndex = (int) $monthlyRow->sale_month - 1;
-                    if ($monthIndex >= 0 && $monthIndex < 12) {
-                        $appMonthlyRevenue[$monthIndex] = (float) $monthlyRow->revenue;
+                    $monthIndex = isset($chartMonthIndexes[$monthlyRow->sale_month]) ? $chartMonthIndexes[$monthlyRow->sale_month] : -1;
+                    if ($monthIndex >= 0 && $monthIndex < count($chartMonths)) {
+                        $appMonthlySales[$monthIndex] = (float) $monthlyRow->revenue;
                     }
+                }
+                foreach ($appMonthlySales as $monthIndex => $monthlySales) {
+                    $appMonthlyRevenue[$monthIndex] = $monthlySales - $appMonthlyExpenses[$monthIndex];
                 }
             } catch (\Exception $error) {
                 Log::error('Bigbyte app sales could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
                 $tablesReady = false;
                 $ordersLoadError = true;
                 $salesMetrics = [
+                    'total_sales' => 0.0,
+                    'total_expenses' => 0.0,
                     'total_revenue' => 0.0,
                     'total_orders' => 0,
                     'delivered' => ['count' => 0, 'revenue' => 0.0],
@@ -723,13 +1144,24 @@ class BigbyteAppController extends Controller
                     'cancelled' => ['count' => 0, 'revenue' => 0.0],
                     'rejected' => ['count' => 0, 'revenue' => 0.0],
                 ];
-                $appMonthlyRevenue = array_fill(0, 12, 0.0);
+                $appMonthlyRevenue = array_fill(0, count($chartMonths), 0.0);
+                $appMonthlySales = array_fill(0, count($chartMonths), 0.0);
+                $appMonthlyExpenses = array_fill(0, count($chartMonths), 0.0);
+                $appCostAvailable = false;
             }
         }
 
         if ($posTablesReady) {
             try {
                 $posQuery = DB::table('p_o_s_sales as pos');
+                $applyDateFilter($posQuery, 'pos.sales_date');
+                if ($selectedProductId > 0 && Schema::hasTable('p_o_s_soldstocks')) {
+                    $posQuery->whereExists(function ($items) use ($selectedProductId) {
+                        $items->select(DB::raw(1))->from('p_o_s_soldstocks as filter_pos_item')
+                            ->whereRaw('filter_pos_item.sales_id = pos.id')
+                            ->where('filter_pos_item.product_id', $selectedProductId);
+                    });
+                }
                 if (Schema::hasTable('customers')) {
                     $posQuery->leftJoin('customers as customer', 'customer.id', '=', 'pos.customer_id')
                         ->select(
@@ -744,8 +1176,39 @@ class BigbyteAppController extends Controller
                 $posSales = $posQuery->orderBy('pos.sales_date', 'desc')
                     ->orderBy('pos.id', 'desc')
                     ->paginate(25, ['*'], 'posSalesPage');
+                if ($selectedProductId > 0 && Schema::hasTable('p_o_s_soldstocks') && $posSales->count() > 0) {
+                    $posIds = array();
+                    foreach ($posSales as $posSale) {
+                        $posIds[] = (string) $posSale->id;
+                    }
+                    $selectedAmounts = DB::table('p_o_s_soldstocks')
+                        ->select('sales_id', DB::raw('SUM(amount) as selected_amount'))
+                        ->whereIn('sales_id', $posIds)
+                        ->where('product_id', $selectedProductId)
+                        ->groupBy('sales_id')
+                        ->get();
+                    $selectedAmountsBySale = array();
+                    foreach ($selectedAmounts as $selectedAmount) {
+                        $selectedAmountsBySale[(string) $selectedAmount->sales_id] = (float) $selectedAmount->selected_amount;
+                    }
+                    foreach ($posSales as $posSale) {
+                        $posSale->filtered_amount = isset($selectedAmountsBySale[(string) $posSale->id])
+                            ? $selectedAmountsBySale[(string) $posSale->id]
+                            : 0.0;
+                    }
+                }
 
-                $posRows = DB::table('p_o_s_sales')->get(['status', 'amount_due', 'amt_balance']);
+                $posRowsQuery = DB::table('p_o_s_sales as pos');
+                $applyDateFilter($posRowsQuery, 'pos.sales_date');
+                if ($selectedProductId > 0 && Schema::hasTable('p_o_s_soldstocks')) {
+                    $posRowsQuery->join('p_o_s_soldstocks as selected_pos_item', 'selected_pos_item.sales_id', '=', 'pos.id')
+                        ->where('selected_pos_item.product_id', $selectedProductId)
+                        ->select('pos.id', 'pos.status', 'pos.amount_due as receipt_total', 'pos.amt_balance', DB::raw('SUM(selected_pos_item.amount) as amount_due'))
+                        ->groupBy('pos.id', 'pos.status', 'pos.amount_due', 'pos.amt_balance');
+                } else {
+                    $posRowsQuery->select('pos.status', 'pos.amount_due', 'pos.amt_balance', DB::raw('pos.amount_due as receipt_total'));
+                }
+                $posRows = $posRowsQuery->get();
                 foreach ($posRows as $posRow) {
                     $amount = (float) ($posRow->amount_due ?: 0);
                     $balance = (float) ($posRow->amt_balance ?: 0);
@@ -754,24 +1217,68 @@ class BigbyteAppController extends Controller
                         $status = 'Other';
                     }
                     $posMetrics['total_orders']++;
-                    $posMetrics['total_revenue'] += $amount;
+                    $posMetrics['total_sales'] += $amount;
                     $posMetrics['statuses'][$status]['count']++;
                     $posMetrics['statuses'][$status]['revenue'] += $amount;
                     if ($status !== 'Paid') {
-                        $posMetrics['outstanding'] += max(0, $balance);
+                        $receiptTotal = (float) ($posRow->receipt_total ?: 0);
+                        $selectedBalance = $selectedProductId > 0 && $receiptTotal > 0
+                            ? $balance * ($amount / $receiptTotal)
+                            : $balance;
+                        $posMetrics['outstanding'] += max(0, $selectedBalance);
                     }
                 }
 
-                $monthlyRows = DB::table('p_o_s_sales')
-                    ->select(DB::raw('MONTH(sales_date) as sale_month'), DB::raw('SUM(amount_due) as revenue'))
-                    ->whereRaw('YEAR(sales_date) = ?', [$currentYear])
-                    ->groupBy(DB::raw('MONTH(sales_date)'))
+                if (Schema::hasTable('p_o_s_expenses')) {
+                    $filterPosExpensesByProduct = $selectedProductId > 0 && pos_expense_items_table_exists();
+                    $posExpenseQuery = DB::table('p_o_s_expenses as exp');
+                    $applyDateFilter($posExpenseQuery, 'exp.date');
+                    if ($filterPosExpensesByProduct) {
+                        $posExpenseQuery->join('pos_expense_items as expense_item', 'expense_item.pos_expense_id', '=', 'exp.id')
+                            ->where('expense_item.product_id', $selectedProductId);
+                    }
+                    $posMetrics['total_expenses'] = (float) $posExpenseQuery
+                        ->sum($filterPosExpensesByProduct ? 'expense_item.total_price' : 'exp.amount');
+
+                    $monthlyExpenseQuery = DB::table('p_o_s_expenses as exp');
+                    $applyDateFilter($monthlyExpenseQuery, 'exp.date');
+                    if ($filterPosExpensesByProduct) {
+                        $monthlyExpenseQuery->join('pos_expense_items as expense_item', 'expense_item.pos_expense_id', '=', 'exp.id')
+                            ->where('expense_item.product_id', $selectedProductId);
+                    }
+                    $monthlyExpenseRows = $monthlyExpenseQuery
+                        ->select(DB::raw('DATE_FORMAT(exp.date, "%Y-%m") as expense_month'), DB::raw('SUM('.($filterPosExpensesByProduct ? 'expense_item.total_price' : 'exp.amount').') as expenses'))
+                        ->groupBy(DB::raw('DATE_FORMAT(exp.date, "%Y-%m")'))
+                        ->get();
+                    foreach ($monthlyExpenseRows as $monthlyExpenseRow) {
+                        $monthIndex = isset($chartMonthIndexes[$monthlyExpenseRow->expense_month]) ? $chartMonthIndexes[$monthlyExpenseRow->expense_month] : -1;
+                        if ($monthIndex >= 0 && $monthIndex < count($chartMonths)) {
+                            $posMonthlyExpenses[$monthIndex] = (float) $monthlyExpenseRow->expenses;
+                        }
+                    }
+                }
+                $posMetrics['total_revenue'] = $posMetrics['total_sales'] - $posMetrics['total_expenses'];
+
+                $posMonthlyQuery = DB::table('p_o_s_sales as pos');
+                $applyDateFilter($posMonthlyQuery, 'pos.sales_date');
+                if ($selectedProductId > 0 && Schema::hasTable('p_o_s_soldstocks')) {
+                    $posMonthlyQuery->join('p_o_s_soldstocks as selected_pos_item', 'selected_pos_item.sales_id', '=', 'pos.id')
+                        ->where('selected_pos_item.product_id', $selectedProductId)
+                        ->select(DB::raw('DATE_FORMAT(pos.sales_date, "%Y-%m") as sale_month'), DB::raw('SUM(selected_pos_item.amount) as revenue'));
+                } else {
+                    $posMonthlyQuery->select(DB::raw('DATE_FORMAT(pos.sales_date, "%Y-%m") as sale_month'), DB::raw('SUM(pos.amount_due) as revenue'));
+                }
+                $monthlyRows = $posMonthlyQuery
+                    ->groupBy(DB::raw('DATE_FORMAT(pos.sales_date, "%Y-%m")'))
                     ->get();
                 foreach ($monthlyRows as $monthlyRow) {
-                    $monthIndex = (int) $monthlyRow->sale_month - 1;
-                    if ($monthIndex >= 0 && $monthIndex < 12) {
-                        $posMonthlyRevenue[$monthIndex] = (float) $monthlyRow->revenue;
+                    $monthIndex = isset($chartMonthIndexes[$monthlyRow->sale_month]) ? $chartMonthIndexes[$monthlyRow->sale_month] : -1;
+                    if ($monthIndex >= 0 && $monthIndex < count($chartMonths)) {
+                        $posMonthlySales[$monthIndex] = (float) $monthlyRow->revenue;
                     }
+                }
+                foreach ($posMonthlySales as $monthIndex => $monthlySales) {
+                    $posMonthlyRevenue[$monthIndex] = $monthlySales - $posMonthlyExpenses[$monthIndex];
                 }
             } catch (\Exception $error) {
                 Log::error('Bigbyte POS sales could not load: ' . $error->getMessage() . "\n" . $error->getTraceAsString());
@@ -779,6 +1286,8 @@ class BigbyteAppController extends Controller
                 $posLoadError = true;
                 $posSales = null;
                 $posMetrics = [
+                    'total_sales' => 0.0,
+                    'total_expenses' => 0.0,
                     'total_revenue' => 0.0,
                     'total_orders' => 0,
                     'outstanding' => 0.0,
@@ -789,25 +1298,36 @@ class BigbyteAppController extends Controller
                         'Other' => ['count' => 0, 'revenue' => 0.0],
                     ],
                 ];
-                $posMonthlyRevenue = array_fill(0, 12, 0.0);
+                $posMonthlyRevenue = array_fill(0, count($chartMonths), 0.0);
+                $posMonthlySales = array_fill(0, count($chartMonths), 0.0);
+                $posMonthlyExpenses = array_fill(0, count($chartMonths), 0.0);
             }
         }
 
         $combinedMetrics = [
+            'total_sales' => $salesMetrics['total_sales'] + $posMetrics['total_sales'],
+            'total_expenses' => $salesMetrics['total_expenses'] + $posMetrics['total_expenses'],
             'total_revenue' => $salesMetrics['total_revenue'] + $posMetrics['total_revenue'],
             'total_orders' => $salesMetrics['total_orders'] + $posMetrics['total_orders'],
             'app_revenue' => $salesMetrics['total_revenue'],
+            'app_sales' => $salesMetrics['total_sales'],
+            'app_expenses' => $salesMetrics['total_expenses'],
             'app_orders' => $salesMetrics['total_orders'],
             'pos_revenue' => $posMetrics['total_revenue'],
+            'pos_sales' => $posMetrics['total_sales'],
+            'pos_expenses' => $posMetrics['total_expenses'],
             'pos_orders' => $posMetrics['total_orders'],
         ];
-        $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        $monthLabels = $chartMonths;
 
         return $this->renderOrderPage('bigbyte-app.sales', compact(
             'tablesReady', 'posTablesReady', 'orders', 'posSales', 'ordersItems',
             'ordersLoadError', 'posLoadError', 'salesMetrics', 'nonSalesMetrics',
-            'posMetrics', 'combinedMetrics', 'appMonthlyRevenue', 'posMonthlyRevenue',
-            'monthLabels', 'currentYear'
+            'posMetrics', 'combinedMetrics', 'appCostAvailable', 'appMonthlyRevenue',
+            'appMonthlySales', 'appMonthlyExpenses', 'posMonthlySales',
+            'posMonthlyExpenses', 'posMonthlyRevenue',
+            'monthLabels', 'currentYear', 'salesProducts', 'selectedProductId',
+            'dateRangeInput', 'dateRangeLabel', 'dateFrom', 'dateTo', 'source'
         ), 'sales rendering');
     }
 
@@ -861,9 +1381,11 @@ class BigbyteAppController extends Controller
         if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $orderId) ||
             !Schema::hasTable('botkeeping_orders') ||
             !Schema::hasTable('botkeeping_order_items') ||
-            !Schema::hasColumn('botkeeping_orders', 'price_override')) {
+            !Schema::hasColumn('botkeeping_orders', 'price_override') ||
+            !Schema::hasColumn('botkeeping_order_items', 'base_unit_price') ||
+            !Schema::hasColumn('botkeeping_order_items', 'base_line_total')) {
             return redirect('bigbyte-app/order-history')
-                ->with('error', 'Price override is not available. Confirm the order migrations are applied.');
+                ->with('error', 'Price override is not available. Apply the latest order item migrations.');
         }
 
         $value = trim((string) $request->input('override_total', ''));
@@ -881,14 +1403,12 @@ class BigbyteAppController extends Controller
                 if (!$order) {
                     throw new \RuntimeException('Order not found.');
                 }
-                if (!in_array($order->status, ['approved', 'item_photo_sent'], true)) {
+                if (!in_array($order->status, ['submitted', 'approved', 'item_photo_sent'], true)) {
                     throw new \RuntimeException('The order total can only be changed before payment begins.');
                 }
 
-                $baseTotal = round((float) DB::table('botkeeping_order_items')
-                    ->where('firestore_order_id', $orderId)
-                    ->sum('line_total'), 2);
                 $override = $value === '' ? null : round((float) $value, 2);
+                $baseTotal = $this->applyOrderItemPriceOverride($orderId, $override);
                 $total = $override === null ? $baseTotal : $override;
 
                 DB::table('botkeeping_orders')
@@ -913,6 +1433,62 @@ class BigbyteAppController extends Controller
             'success',
             $result['overridden'] ? 'Order total updated.' : 'Price override cleared; the item total is restored.'
         );
+    }
+
+    private function applyOrderItemPriceOverride($orderId, $overrideTotal)
+    {
+        $items = DB::table('botkeeping_order_items')
+            ->where('firestore_order_id', $orderId)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id', 'quantity', 'unit_price', 'line_total', 'base_unit_price', 'base_line_total']);
+        $baseTotal = 0.0;
+        foreach ($items as $item) {
+            $baseTotal += $item->base_line_total !== null
+                ? (float) $item->base_line_total
+                : (float) $item->line_total;
+        }
+
+        if ($overrideTotal === null) {
+            foreach ($items as $item) {
+                DB::table('botkeeping_order_items')->where('id', $item->id)->update([
+                    'unit_price' => $item->base_unit_price !== null ? $item->base_unit_price : $item->unit_price,
+                    'line_total' => $item->base_line_total !== null ? $item->base_line_total : $item->line_total,
+                ]);
+            }
+            return round($baseTotal, 2);
+        }
+
+        $baseCents = (int) round($baseTotal * 100);
+        $weightsTotal = $baseCents;
+        if ($weightsTotal <= 0) {
+            foreach ($items as $item) {
+                $weightsTotal += max(1, (int) $item->quantity);
+            }
+        }
+        $targetCents = (int) round((float) $overrideTotal * 100);
+        $remainingCents = $targetCents;
+        foreach ($items as $index => $item) {
+            $baseLine = $item->base_line_total !== null
+                ? (float) $item->base_line_total
+                : (float) $item->line_total;
+            $weight = $baseCents > 0
+                ? (int) round($baseLine * 100)
+                : max(1, (int) $item->quantity);
+            $lineCents = $index === count($items) - 1
+                ? $remainingCents
+                : (int) round($targetCents * $weight / $weightsTotal);
+            $remainingCents -= $lineCents;
+            $quantity = max(1, (int) $item->quantity);
+            DB::table('botkeeping_order_items')->where('id', $item->id)->update([
+                'base_unit_price' => $item->base_unit_price !== null ? $item->base_unit_price : $item->unit_price,
+                'base_line_total' => $item->base_line_total !== null ? $item->base_line_total : $item->line_total,
+                'unit_price' => round(($lineCents / 100) / $quantity, 2),
+                'line_total' => $lineCents / 100,
+            ]);
+        }
+
+        return round($baseTotal, 2);
     }
 
     public function deleteCompletedOrder($orderId)

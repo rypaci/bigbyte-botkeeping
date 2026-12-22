@@ -729,7 +729,7 @@ class POSController extends Controller
         }
     }
 
-    public function inventoryDetails($id){
+    public function inventoryDetails(Request $request, $id){
 
         $products = Product::where('id', $id)->first();
         $profit = $products->price - $products->cost_price;
@@ -748,8 +748,36 @@ class POSController extends Controller
         ->orderby('created_at', 'ASC')
         ->get();
 
-        // dd($inventory_details);
-        return view('point-of-sale.inventory-details',compact('inventory_details','products','profit'));
+        $variantsReady = \Illuminate\Support\Facades\Schema::hasTable('product_variants');
+        $variants = $variantsReady
+            ? DB::table('product_variants')->where('product_id', $id)->orderBy('variant_name', 'asc')->get()
+            : collect();
+        $variantRestocksReady = $variantsReady &&
+            \Illuminate\Support\Facades\Schema::hasTable('product_batches') &&
+            \Illuminate\Support\Facades\Schema::hasColumn('product_batches', 'variant_id');
+        $variantRestockColumns = [
+            'pb.id', 'pb.variant_id', 'pv.variant_name', 'pb.original_qty',
+            'pb.received_date', 'pb.batch_code', 'pb.expiry_date', 'pb.note',
+        ];
+        if ($variantRestocksReady && \Illuminate\Support\Facades\Schema::hasColumn('product_batches', 'added_by_name')) {
+            $variantRestockColumns[] = 'pb.added_by_name';
+        }
+        $variantRestocks = $variantRestocksReady
+            ? DB::table('product_batches as pb')
+                ->leftJoin('product_variants as pv', 'pv.id', '=', 'pb.variant_id')
+                ->where('pb.product_id', $id)
+                ->whereNotNull('pb.variant_id')
+                ->select($variantRestockColumns)
+                ->orderBy('pb.received_date', 'desc')
+                ->orderBy('pb.id', 'desc')
+                ->paginate(25, ['*'], 'variantPage')
+            : null;
+        $activeTab = $request->input('tab') === 'variants' ? 'variants' : 'standard';
+
+        return view('point-of-sale.inventory-details', compact(
+            'inventory_details', 'products', 'profit', 'variants',
+            'variantRestocks', 'variantRestocksReady', 'activeTab'
+        ));
     }
 
     public function paid($id){

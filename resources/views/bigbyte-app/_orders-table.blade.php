@@ -21,7 +21,9 @@
                     $baseTotal = 0;
                     if (isset($itemsByOrder[$order->firestore_order_id])) {
                         foreach ($itemsByOrder[$order->firestore_order_id] as $orderItem) {
-                            $baseTotal += (float) $orderItem->line_total;
+                            $baseTotal += isset($orderItem->base_line_total) && $orderItem->base_line_total !== null
+                                ? (float) $orderItem->base_line_total
+                                : (float) $orderItem->line_total;
                         }
                     }
                     $fulfillment = isset($order->fulfillment)
@@ -148,17 +150,42 @@
                     </td>
                     <td style="white-space: nowrap; min-width: 160px; padding-left: 18px; border-left: 1px solid #e5e5e5;">
                         <div role="group" aria-label="Order actions" style="display: inline-flex; align-items: center; gap: 4px;">
-                            @if(isset($showOverride) && $showOverride && in_array($status, ['approved', 'item_photo_sent'], true))
-                                <form method="POST"
-                                      action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override') }}"
-                                      style="display: inline-block; margin: 0;"
-                                      onsubmit="var value = window.prompt('Item total: PHP {{ number_format($baseTotal, 2, '.', '') }}. Enter an override total, or leave blank to use the item total.', '{{ isset($order->price_override) && $order->price_override !== null ? number_format((float) $order->price_override, 2, '.', '') : '' }}'); if (value === null) { return false; } this.elements.override_total.value = value.trim(); return true;">
-                                    {{ csrf_field() }}
-                                    <input type="hidden" name="override_total" value="">
-                                    <button type="submit" class="btn btn-primary btn-xs" title="Override order total">
-                                        <i class="fa fa-pencil"></i> Override
-                                    </button>
-                                </form>
+                            @if(isset($showOverride) && $showOverride && in_array($status, ['submitted', 'approved', 'item_photo_sent'], true))
+                                <button type="button" class="btn btn-info btn-xs" data-toggle="modal" data-target="#order-price-override-{{ (int)$order->id }}" title="Override order total">
+                                    <i class="fa fa-pencil"></i> Override
+                                </button>
+                                <div class="modal fade" id="order-price-override-{{ (int)$order->id }}" tabindex="-1" role="dialog" aria-labelledby="order-price-override-title-{{ (int)$order->id }}">
+                                    <div class="modal-dialog" role="document">
+                                        <div class="modal-content">
+                                            <form method="POST" action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override') }}">
+                                                {{ csrf_field() }}
+                                                <div class="modal-header" style="border-bottom:1px solid #e5e9ef;">
+                                                    <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+                                                    <h4 class="modal-title" id="order-price-override-title-{{ (int)$order->id }}"><i class="fa fa-pencil text-aqua"></i> Override order total</h4>
+                                                    <p class="text-muted" style="margin:6px 20px 0 0;">Order #{{ $orderNumber }}</p>
+                                                </div>
+                                                <div class="modal-body" style="padding:20px;">
+                                                    <div class="alert alert-info" style="padding:10px 12px; margin-bottom:18px;">
+                                                        <div><strong>Item total:</strong> &#8369;{{ number_format($baseTotal, 2) }}</div>
+                                                        <div><strong>Current amount due:</strong> &#8369;{{ number_format(isset($order->total) ? (float)$order->total : 0, 2) }}</div>
+                                                        <div style="margin-top:6px;"><i class="fa fa-info-circle"></i> Leave the override blank to restore the item total.</div>
+                                                    </div>
+                                                    <div class="form-group" style="margin-bottom:0;">
+                                                        <label for="order-price-override-value-{{ (int)$order->id }}">Override total</label>
+                                                        <div class="input-group">
+                                                            <span class="input-group-addon">&#8369;</span>
+                                                            <input id="order-price-override-value-{{ (int)$order->id }}" class="form-control" type="number" name="override_total" min="0" max="9999999999.99" step="0.01" value="{{ isset($order->price_override) && $order->price_override !== null ? number_format((float)$order->price_override, 2, '.', '') : '' }}" placeholder="Enter override total">
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div class="modal-footer" style="border-top:1px solid #e5e9ef;">
+                                                    <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
+                                                    <button type="submit" class="btn btn-info"><i class="fa fa-save"></i> Save override</button>
+                                                </div>
+                                            </form>
+                                        </div>
+                                    </div>
+                                </div>
                             @endif
                             <a class="btn btn-info btn-xs"
                                href="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id)) }}"

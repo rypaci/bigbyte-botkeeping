@@ -41,7 +41,19 @@
 
     <section class="content">
         {{-- {!! Form::model(['method' => 'POST', 'url' => ['inventory'],'class' => '']) !!} --}}
-        
+        <ul class="nav nav-tabs" role="tablist">
+            <li role="presentation" class="{{ $activeTab === 'standard' ? 'active' : '' }}">
+                <a href="#product-stock" aria-controls="product-stock" role="tab" data-toggle="tab">Product Stock</a>
+            </li>
+            @if (count($variants))
+                <li role="presentation" class="{{ $activeTab === 'variants' ? 'active' : '' }}">
+                    <a href="#variant-stock" aria-controls="variant-stock" role="tab" data-toggle="tab">Variant Stock &amp; Restocks</a>
+                </li>
+            @endif
+        </ul>
+
+        <div class="tab-content" style="padding-top: 15px;">
+        <div role="tabpanel" class="tab-pane {{ $activeTab === 'standard' ? 'active' : '' }}" id="product-stock">
         <div class="table-responsive tableFixHead" style="height: 500px; margin-bottom: 10px;">
             <table class="table table-bordered table-striped table-hover payroll-table" style="margin-bottom: 0px; width: 100%;">
                 <thead>
@@ -85,9 +97,59 @@
                     <td align="right"><strong>{{ number_format($total_sold_qty) }}</strong></td>
                     <td align="right"><strong>{{ number_format($total_profit, 2) }}</strong></td>
                     <td align="right"><strong>{{ number_format($running_total) }}</strong></td>
-                <tr>
+                </tr>
             </table>
         </div>
+        </div>
+
+        @if (count($variants))
+        <div role="tabpanel" class="tab-pane {{ $activeTab === 'variants' ? 'active' : '' }}" id="variant-stock">
+            <h3>Current stock by variant</h3>
+            <div class="table-responsive">
+                <table class="table table-bordered table-striped table-hover">
+                    <thead><tr><th>Variant</th><th>Current stock</th><th>Price</th></tr></thead>
+                    <tbody>
+                    @foreach ($variants as $variant)
+                        <tr>
+                            <td>{{ $variant->variant_name }}</td>
+                            <td class="text-right">{{ number_format((int) $variant->stock_qty) }}</td>
+                            <td class="text-right">{{ $variant->price_override !== null ? '₱'.number_format((float) $variant->price_override, 2) : 'Use product price' }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+
+            <h3>Variant restock records</h3>
+            @if ($variantRestocksReady)
+                <div class="table-responsive">
+                    <table class="table table-bordered table-striped table-hover">
+                        <thead><tr><th>Date</th><th>Variant</th><th>Quantity added</th><th>Batch</th><th>Expiry</th><th>Note</th><th>Recorded by</th></tr></thead>
+                        <tbody>
+                        @forelse ($variantRestocks as $restock)
+                            <tr>
+                                <td>{{ $restock->received_date }}</td>
+                                <td>{{ $restock->variant_name ?: 'Removed variant' }}</td>
+                                <td class="text-right">{{ number_format((int) $restock->original_qty) }}</td>
+                                <td>{{ $restock->batch_code }}</td>
+                                <td>{{ $restock->expiry_date ?: '—' }}</td>
+                                <td>{{ $restock->note ?: '—' }}</td>
+                                <td>{{ isset($restock->added_by_name) && $restock->added_by_name ? $restock->added_by_name : '—' }}</td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="7" class="text-center">No variant restocks recorded yet.</td></tr>
+                        @endforelse
+                        </tbody>
+                    </table>
+                </div>
+                <div class="pagination" style="margin: 0;">{!! $variantRestocks->appends(['tab' => 'variants'])->render() !!}</div>
+            @else
+                <div class="alert alert-warning">Variant restock history is not available until the product batch variant migration is applied.</div>
+            @endif
+        </div>
+        @endif
+        </div>
+
         <div class="pull-left">
             <a class="btn btn-primary" href="{{ url('point-of-sale/inventory') }}" title="POS Stocks Inventory"><i class="fa fa-chevron-left"></i> Back</a>
         </div>

@@ -288,6 +288,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('product/details/save-stock', 'ProductController@saveStock');
     Route::get('product/restock/{id}', 'ProductController@restockInfo'); // Ajax purpose only
     Route::post('product/restock', 'ProductController@restock');
+    Route::post('product/details/variant-restock', 'ProductController@restockVariant');
     Route::get('product/details/{id}', 'ProductController@productDetails');
     Route::post('product/details', 'ProductController@updateQty');
     Route::resource('product', 'ProductController');
@@ -299,6 +300,9 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('report', 'ReportController@index2');
     Route::get('report-old', 'ReportController@index');
     Route::get('bigbyte-app/app-orders', 'BigbyteAppController@appOrders');
+    Route::get('bigbyte-app/shop', 'BigbyteAppController@shop');
+    Route::get('bigbyte-app/shop/{id}/edit', 'BigbyteAppController@editShopProduct')->where('id', '[0-9]+');
+    Route::patch('bigbyte-app/shop/{id}', 'BigbyteAppController@updateShopProduct')->where('id', '[0-9]+');
     Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
     Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');

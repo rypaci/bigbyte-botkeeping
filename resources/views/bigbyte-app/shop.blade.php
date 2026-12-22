@@ -1,0 +1,114 @@
+@extends('layouts.adminlte')
+
+@section('body_classes')
+    @if(isset($view_name)){{ $view_name }}@endif
+@endsection
+
+@section('header_style_postload')
+    @parent
+    <style>
+        .bigbyte-shop-grid { display: flex; flex-wrap: wrap; }
+        .bigbyte-shop-grid > [class*="col-"] { display: flex; margin-bottom: 18px; }
+        .bigbyte-shop-card {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            min-height: 480px;
+            margin-bottom: 0;
+            overflow: hidden;
+            border: 1px solid #d5dce5;
+            border-radius: 16px;
+            box-shadow: 0 2px 8px rgba(32, 60, 150, 0.08);
+        }
+        .bigbyte-shop-image { flex: 0 0 210px; height: 210px; display: flex; align-items: center; justify-content: center; background: #e8eef3; overflow: hidden; }
+        .bigbyte-shop-image img { width: 100%; height: 100%; object-fit: cover; }
+        .bigbyte-shop-placeholder { color: #718096; text-align: center; }
+        .bigbyte-shop-placeholder i { display: block; font-size: 38px; margin-bottom: 6px; }
+        .bigbyte-shop-card .box-body { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: column; }
+        .bigbyte-shop-card h3 { min-height: 42px; max-height: 42px; overflow: hidden; margin: 0 0 12px; font-size: 17px; line-height: 21px; font-weight: 600; }
+        .bigbyte-shop-price { margin-bottom: 10px; color: #203c96; font-size: 19px; font-weight: 700; }
+        .bigbyte-shop-card .text-muted { min-height: 22px; }
+        .bigbyte-shop-variants { flex: 1; max-height: 105px; overflow-y: auto; margin: 12px 0 0; padding-left: 18px; color: #596579; font-size: 12px; }
+        .bigbyte-shop-variants li { margin-bottom: 3px; }
+        .bigbyte-shop-card .box-footer { min-height: 70px; margin-top: auto; padding: 15px; border-top: 1px solid #edf0f4; border-radius: 0 0 16px 16px; }
+    </style>
+@endsection
+
+@section('content')
+<div class="content-wrapper">
+    <section class="content-header">
+        <h1>Shop</h1>
+        <p>Products shown in the BigByte App shop. Edit a product to update its details and size variants.</p>
+    </section>
+
+    <section class="content">
+        @if(session('success'))
+            <div class="alert alert-success">{{ session('success') }}</div>
+        @endif
+        @if(session('error'))
+            <div class="alert alert-danger">{{ session('error') }}</div>
+        @endif
+
+        <div class="row bigbyte-shop-grid">
+            @forelse($products as $product)
+                @php
+                    $productImages = $imagesByProduct->get($product->id);
+                    $productImage = $productImages ? $productImages->first() : null;
+                    $variants = $variantsByProduct->get($product->id, collect());
+                    $supplier = trim(($product->company_name ?: trim(($product->first_name ?: '') . ' ' . ($product->last_name ?: ''))));
+                @endphp
+                <div class="col-lg-3 col-md-4 col-sm-6 col-xs-12">
+                    <div class="box box-default bigbyte-shop-card">
+                        <div class="bigbyte-shop-image">
+                            @if($productImage && $productImage->image_name)
+                                <img src="{{ url('api/v1/product-images/' . $productImage->id) }}" alt="{{ $product->name }}">
+                            @else
+                                <div class="bigbyte-shop-placeholder">
+                                    <i class="fa fa-picture-o"></i>
+                                    No photo
+                                </div>
+                            @endif
+                        </div>
+                        <div class="box-body">
+                            <h3 title="{{ $product->name }}">{{ $product->name }}</h3>
+                            <div class="bigbyte-shop-price">&#8369;{{ number_format((float) $product->price, 2) }}</div>
+                            <div class="text-muted">
+                                {{ $supplier ?: 'No supplier' }}
+                                <span class="pull-right label {{ $product->inventory_status === 'Active' ? 'label-success' : 'label-default' }}">
+                                    {{ $product->inventory_status ?: 'Unknown' }}
+                                </span>
+                            </div>
+                            @if((bool) $product->has_variants && $variants->count())
+                                <ul class="bigbyte-shop-variants">
+                                    @foreach($variants as $variant)
+                                        <li>
+                                            {{ $variant->variant_name }}
+                                            @if($variant->price_override !== null)
+                                                · &#8369;{{ number_format((float) $variant->price_override, 2) }}
+                                            @endif
+                                            · {{ (int) $variant->stock_qty }} in stock
+                                        </li>
+                                    @endforeach
+                                </ul>
+                            @elseif((bool) $product->has_variants)
+                                <p class="text-warning small" style="margin-top: 10px;">No size options configured.</p>
+                            @endif
+                        </div>
+                        <div class="box-footer text-right">
+                            <a class="btn btn-primary btn-sm" href="{{ url('bigbyte-app/shop/' . $product->id . '/edit') }}">
+                                <i class="fa fa-edit"></i> Edit product
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            @empty
+                <div class="col-xs-12">
+                    <div class="box box-default"><div class="box-body text-muted">No products found.</div></div>
+                </div>
+            @endforelse
+        </div>
+
+        <div class="text-center">{{ $products->links() }}</div>
+    </section>
+</div>
+@endsection

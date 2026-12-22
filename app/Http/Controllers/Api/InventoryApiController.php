@@ -180,6 +180,8 @@ class InventoryApiController extends Controller
                 'prod.stock_threshold',
                 'prod.sr_priority as sku',
                 'prod.inventory_status',
+                'prod.signature_product',
+                'prod.barcode',
                 Schema::hasColumn('products', 'has_variants') ? 'prod.has_variants' : DB::raw('0 as has_variants'),
                 'vendors.first_name',
                 'vendors.middle_name',
@@ -208,7 +210,7 @@ class InventoryApiController extends Controller
         }
         $imagesByProduct = AllImages::where('keys', 'prod_img')
             ->whereIn('foreign_id', $productIds)
-            ->orderBy('id', 'ASC')
+            ->orderBy('id', 'DESC')
             ->get()
             ->groupBy('foreign_id');
         $variantsByProduct = [];
@@ -238,13 +240,18 @@ class InventoryApiController extends Controller
             $added = (int) $product->total_added_qty;
             $supplier = $this->vendorName($product);
             $productImages = $imagesByProduct->get($product->id);
-            $primaryImage = $productImages ? $productImages->first() : null;
-            $imagePath = $primaryImage && $primaryImage->image_name
-                ? public_path('uploads/images/' . $primaryImage->image_name)
-                : null;
-            $imageVersion = $imagePath && File::exists($imagePath)
-                ? filemtime($imagePath) . '-' . filesize($imagePath)
-                : null;
+            $productImageUrls = [];
+            $primaryImage = null;
+            if ($productImages) {
+                foreach ($productImages as $productImage) {
+                    if (!$productImage->image_name) continue;
+                    $imagePath = public_path('uploads/images/' . $productImage->image_name);
+                    if (!File::exists($imagePath)) continue;
+                    if ($primaryImage === null) $primaryImage = $productImage;
+                    $productImageUrls[] = url('api/v1/product-images/' . $productImage->id) .
+                        '?v=' . hash_file('sha256', $imagePath);
+                }
+            }
 
             $data[] = [
                 'id' => (int) $product->id,
@@ -260,10 +267,10 @@ class InventoryApiController extends Controller
                 'stock_threshold' => (int) $product->stock_threshold,
                 'sku' => (string) $product->sku,
                 'status' => $product->inventory_status,
-                'image_url' => $primaryImage
-                    ? url('api/v1/product-images/' . $primaryImage->id) .
-                        ($imageVersion ? '?v=' . $imageVersion : '')
-                    : null,
+                'signature_product' => $product->signature_product ?: 'No',
+                'barcode' => (string) ($product->barcode ?? ''),
+                'image_url' => isset($productImageUrls[0]) ? $productImageUrls[0] : null,
+                'image_urls' => $productImageUrls,
                 'image_full_url' => $primaryImage && $primaryImage->image_name
                     ? url('public/uploads/images/' . $primaryImage->image_name)
                     : null,
@@ -325,10 +332,11 @@ class InventoryApiController extends Controller
 
         $modified = filemtime($source);
         $sourceSize = filesize($source);
+        $sourceHash = hash_file('sha256', $source);
         $format = $extension === 'png' ? 'png' : 'jpg';
         $directory = public_path('uploads/product-thumbnails');
         $thumbnail = $directory . DIRECTORY_SEPARATOR .
-            'product-' . (int) $id . '-' . $modified . '-' . $sourceSize . '.' . $format;
+            'product-' . (int) $id . '-' . $modified . '-' . $sourceSize . '-' . $sourceHash . '.' . $format;
         if (!File::exists($thumbnail)) {
             if (!File::isDirectory($directory)) {
                 File::makeDirectory($directory, 0755, true);
@@ -378,17 +386,20 @@ class InventoryApiController extends Controller
 
         $validator = Validator::make($request->all(), [
             'name' => 'required|max:255',
+            'description' => 'sometimes|max:255',
             'vendor_id' => 'required|integer|exists:vendors,id',
             'cost_price' => 'required|numeric|min:0|max:99999999.99',
             'selling_price' => 'required|numeric|min:0|max:99999999.99',
             'stock_threshold' => 'required|integer|min:0',
             'sku' => 'max:255',
             'status' => 'required|in:Active,Inactive',
+            'signature_product' => 'sometimes|in:Yes,No',
+            'barcode' => 'sometimes|string|max:255',
             'has_variants' => 'sometimes|boolean',
             'variants' => 'sometimes|array',
             'variants.*.id' => 'sometimes|integer|exists:product_variants,id',
             'variants.*.variant_name' => 'sometimes|required|string|max:100',
-            'variants.*.price_override' => 'sometimes|numeric|min:0|max:99999999.99',
+            'variants.*.price_override' => 'sometimes|numeric|min:0.01|max:99999999.99',
             'variants.*.stock_qty' => 'sometimes|integer|min:0',
             'variants.*._delete' => 'sometimes|boolean',
             'recommended_product_ids' => 'array',
@@ -432,12 +443,21 @@ class InventoryApiController extends Controller
             $activeRecommendationIds
         ) {
             $product->name = trim($request->input('name'));
+            if (array_key_exists('description', $request->all())) {
+                $product->description = trim((string) $request->input('description'));
+            }
             $product->vendor_id = $request->input('vendor_id');
             $product->cost_price = $request->input('cost_price');
             $product->price = $request->input('selling_price');
             $product->stock_threshold = $request->input('stock_threshold');
             $product->sr_priority = $request->input('sku', '');
             $product->inventory_status = $request->input('status');
+            if ($request->has('signature_product')) {
+                $product->signature_product = $request->input('signature_product');
+            }
+            if (array_key_exists('barcode', $request->all())) {
+                $product->barcode = $request->input('barcode', '');
+            }
             if (Schema::hasColumn('products', 'has_variants')) {
                 $hasVariants = $request->input(
                     'has_variants',
@@ -472,9 +492,9 @@ class InventoryApiController extends Controller
                             ]);
                         }
                     }
-                    if (!$product->has_variants) {
-                        ProductVariant::where('product_id', $id)->delete();
-                    }
+                }
+                if (!$product->has_variants) {
+                    ProductVariant::where('product_id', $id)->delete();
                 }
             }
 
@@ -820,6 +840,12 @@ class InventoryApiController extends Controller
                         'created_at' => $timestamp,
                         'updated_at' => $timestamp,
                     ];
+                    if (Schema::hasColumn('botkeeping_order_items', 'base_unit_price')) {
+                        $orderItem['base_unit_price'] = $unitPrice;
+                    }
+                    if (Schema::hasColumn('botkeeping_order_items', 'base_line_total')) {
+                        $orderItem['base_line_total'] = round($quantity * $unitPrice, 2);
+                    }
                     if (Schema::hasColumn('botkeeping_order_items', 'variant_id')) {
                         $orderItem['variant_id'] = !empty($item['variant_id'])
                             ? (int) $item['variant_id']
@@ -899,7 +925,9 @@ class InventoryApiController extends Controller
             $orderItems = isset($items[$order->firestore_order_id]) ? $items[$order->firestore_order_id] : collect();
             $baseTotal = 0;
             foreach ($orderItems as $orderItem) {
-                $baseTotal += (float) $orderItem->line_total;
+                $baseTotal += isset($orderItem->base_line_total) && $orderItem->base_line_total !== null
+                    ? (float) $orderItem->base_line_total
+                    : (float) $orderItem->line_total;
             }
             $data[] = [
                 'id' => $order->firestore_order_id,
@@ -916,6 +944,7 @@ class InventoryApiController extends Controller
                         'name' => $item->product_name,
                         'quantity' => (int) $item->quantity,
                         'unitPrice' => (float) $item->unit_price,
+                        'lineTotal' => (float) $item->line_total,
                         'imageUrl' => $item->image_url,
                     ];
                 })->values()->all(),
@@ -963,9 +992,11 @@ class InventoryApiController extends Controller
     {
         if (!Schema::hasTable('botkeeping_orders') ||
             !Schema::hasTable('botkeeping_order_items') ||
-            !Schema::hasColumn('botkeeping_orders', 'price_override')) {
+            !Schema::hasColumn('botkeeping_orders', 'price_override') ||
+            !Schema::hasColumn('botkeeping_order_items', 'base_unit_price') ||
+            !Schema::hasColumn('botkeeping_order_items', 'base_line_total')) {
             return $this->json([
-                'message' => 'Order price override support is not configured. Run php artisan migrate in Botkeeping.',
+                'message' => 'Order price override support is not configured. Run the latest Botkeeping migrations.',
             ], 409);
         }
 
@@ -1004,7 +1035,7 @@ class InventoryApiController extends Controller
 
         $role = isset($auth['role']) ? $auth['role'] : '';
         $isLocalDevelopment = !empty($auth['local_dev']);
-        $allowedStatuses = ['approved', 'item_photo_sent'];
+        $allowedStatuses = ['submitted', 'approved', 'item_photo_sent'];
         try {
             $result = DB::transaction(function () use (
                 $request,
@@ -1027,16 +1058,14 @@ class InventoryApiController extends Controller
                     throw new \RuntimeException('Administrators and branch managers can override walk-in order totals.');
                 }
                 if ($role === 'farm_operator' && !$isLocalDevelopment) {
-                    if ($order->status !== 'approved') {
-                        throw new \RuntimeException('The farm operator can change the total after approving the order and before sending its item photo.');
+                    if (!in_array($order->status, ['submitted', 'approved', 'item_photo_sent'], true)) {
+                        throw new \RuntimeException('The farm operator can change the total while the order is pending or ongoing, before payment is submitted.');
                     }
                 } elseif (!in_array($order->status, $allowedStatuses, true)) {
                     throw new \RuntimeException('The order total can no longer be changed after payment begins.');
                 }
 
-                $baseTotal = (float) DB::table('botkeeping_order_items')
-                    ->where('firestore_order_id', $orderId)
-                    ->sum('line_total');
+                $baseTotal = $this->applyOrderItemPriceOverride($orderId, $clearOverride ? null : round((float) $request->input('override_total'), 2));
                 if ($clearOverride) {
                     $total = round($baseTotal, 2);
                     $priceOverride = null;
@@ -1067,6 +1096,62 @@ class InventoryApiController extends Controller
             'message' => 'Order total updated.',
             'data' => $result,
         ]);
+    }
+
+    private function applyOrderItemPriceOverride($orderId, $overrideTotal)
+    {
+        $items = DB::table('botkeeping_order_items')
+            ->where('firestore_order_id', $orderId)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id', 'quantity', 'unit_price', 'line_total', 'base_unit_price', 'base_line_total']);
+        $baseTotal = 0.0;
+        foreach ($items as $item) {
+            $baseTotal += $item->base_line_total !== null
+                ? (float) $item->base_line_total
+                : (float) $item->line_total;
+        }
+
+        if ($overrideTotal === null) {
+            foreach ($items as $item) {
+                DB::table('botkeeping_order_items')->where('id', $item->id)->update([
+                    'unit_price' => $item->base_unit_price !== null ? $item->base_unit_price : $item->unit_price,
+                    'line_total' => $item->base_line_total !== null ? $item->base_line_total : $item->line_total,
+                ]);
+            }
+            return round($baseTotal, 2);
+        }
+
+        $baseCents = (int) round($baseTotal * 100);
+        $weightsTotal = $baseCents;
+        if ($weightsTotal <= 0) {
+            foreach ($items as $item) {
+                $weightsTotal += max(1, (int) $item->quantity);
+            }
+        }
+        $targetCents = (int) round((float) $overrideTotal * 100);
+        $remainingCents = $targetCents;
+        foreach ($items as $index => $item) {
+            $baseLine = $item->base_line_total !== null
+                ? (float) $item->base_line_total
+                : (float) $item->line_total;
+            $weight = $baseCents > 0
+                ? (int) round($baseLine * 100)
+                : max(1, (int) $item->quantity);
+            $lineCents = $index === count($items) - 1
+                ? $remainingCents
+                : (int) round($targetCents * $weight / $weightsTotal);
+            $remainingCents -= $lineCents;
+            $quantity = max(1, (int) $item->quantity);
+            DB::table('botkeeping_order_items')->where('id', $item->id)->update([
+                'base_unit_price' => $item->base_unit_price !== null ? $item->base_unit_price : $item->unit_price,
+                'base_line_total' => $item->base_line_total !== null ? $item->base_line_total : $item->line_total,
+                'unit_price' => round(($lineCents / 100) / $quantity, 2),
+                'line_total' => $lineCents / 100,
+            ]);
+        }
+
+        return round($baseTotal, 2);
     }
 
     /** Allow administrators to remove stale orders from the app's completed list. */
@@ -1974,10 +2059,9 @@ class InventoryApiController extends Controller
 
     public function reviewStockRequest(Request $request, $id)
     {
-        if (!Schema::hasTable('botkeeping_stock_requests') ||
-            !Schema::hasTable('product_batches')) {
+        if (!Schema::hasTable('botkeeping_stock_requests')) {
             return $this->json([
-                'message' => 'Stock request or batch tables are missing. Run php artisan migrate in Botkeeping.',
+                'message' => 'Stock request table is missing. Run php artisan migrate in Botkeeping.',
             ], 409);
         }
 
@@ -2001,6 +2085,15 @@ class InventoryApiController extends Controller
         }
 
         $status = $request->input('status');
+        if ($status === 'approved' &&
+            (!Schema::hasTable('products') ||
+                !Schema::hasTable('inventories') ||
+                !Schema::hasTable('product_batches'))) {
+            return $this->json([
+                'message' => 'Product, inventory, or batch tables are missing. Run php artisan migrate in Botkeeping before approving stock requests.',
+            ], 409);
+        }
+
         $reviewNote = trim((string) $request->input('review_note', ''));
         $reviewerName = trim((string) ($auth['name'] ?? 'Administrator'));
         try {
