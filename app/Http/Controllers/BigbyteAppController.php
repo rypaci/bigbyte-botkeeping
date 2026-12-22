@@ -838,7 +838,7 @@ class BigbyteAppController extends Controller
         return redirect('bigbyte-app/stock-requests')->with('success', 'Stock request updated. The override was saved with your name and timestamp.');
     }
 
-    public function rejectStockRequest($id)
+    public function rejectStockRequest(\Illuminate\Http\Request $request, $id)
     {
         $this->authorizeBigbyteAppAccess();
         $user = Auth::user();
@@ -849,8 +849,17 @@ class BigbyteAppController extends Controller
             return redirect('bigbyte-app/stock-requests')->with('error', 'Stock request table is missing.');
         }
 
+        $validator = \Validator::make($request->all(), [
+            'review_note' => 'required|string|max:255',
+        ]);
+        if ($validator->fails()) {
+            return redirect('bigbyte-app/stock-requests')
+                ->with('error', $validator->errors()->first('review_note'));
+        }
+        $reviewNote = trim((string) $request->input('review_note'));
+
         try {
-            DB::transaction(function () use ($id, $user) {
+            DB::transaction(function () use ($id, $user, $reviewNote) {
                 $row = DB::table('botkeeping_stock_requests')->where('id', (int) $id)->lockForUpdate()->first();
                 if (!$row) {
                     throw new \RuntimeException('Stock request not found.');
@@ -864,6 +873,7 @@ class BigbyteAppController extends Controller
                     'reviewed_by' => $user->id,
                     'reviewed_by_name' => $user->name,
                     'reviewed_at' => date('Y-m-d H:i:s'),
+                    'review_note' => $reviewNote,
                     'updated_at' => date('Y-m-d H:i:s'),
                 ]);
             });
@@ -1339,7 +1349,7 @@ class BigbyteAppController extends Controller
         ), 'sales rendering');
     }
 
-    public function cancelOrder($orderId)
+    public function cancelOrder(\Illuminate\Http\Request $request, $orderId)
     {
         $this->authorizeBigbyteAppAccess();
         if (!Schema::hasTable('botkeeping_orders')) {
@@ -1360,7 +1370,16 @@ class BigbyteAppController extends Controller
                 ->with('error', 'Only pending or ongoing orders can be cancelled.');
         }
 
+        $validator = \Validator::make($request->all(), [
+            'cancellation_note' => 'required|string|max:1000',
+        ]);
+        if ($validator->fails()) {
+            return redirect()->back()
+                ->with('error', $validator->errors()->first('cancellation_note'));
+        }
+
         $cancelledAt = date('Y-m-d H:i:s');
+        $cancellationNote = trim((string) $request->input('cancellation_note'));
         $updated = DB::table('botkeeping_orders')
             ->where('firestore_order_id', $orderId)
             ->whereIn('status', $cancelableStatuses)
@@ -1368,7 +1387,7 @@ class BigbyteAppController extends Controller
                 'status' => 'cancelled',
                 'cancelled_at' => $cancelledAt,
                 'cancelled_by' => (string) Auth::id(),
-                'cancellation_note' => 'Cancelled from Botkeeping.',
+                'cancellation_note' => $cancellationNote,
                 'updated_at' => $cancelledAt,
             ]);
         if ($updated !== 1) {
