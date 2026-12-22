@@ -27,7 +27,7 @@ class AuthServiceProvider extends ServiceProvider
         $this->registerPolicies($gate);
 
         $gate->define('create-user', function ($user) {
-            return $user->role === 'admin';
+            return $user->hasRole('admin');
         });
     }
 }

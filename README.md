@@ -70,6 +70,22 @@ php artisan serve
 > **Note:** `.env` is gitignored and must **never** be committed. Get production/staging
 > values from the team.
 
+### Botkeeping web account roles
+
+Web accounts default to the `user` role. An administrator can assign `user`, `admin`,
+`branch_manager`, or `farm_operator` from the Users page. The signed-in user's Profile page
+shows the assigned role as read-only.
+
+For initial administrator setup, run the role command on the server as the `bigbyte` user
+(never as root):
+
+```bash
+/opt/cpanel/ea-php80/root/usr/bin/php artisan botkeeping:user-role admin@example.com admin
+```
+
+Replace the example email with the existing Botkeeping login email. This command is also
+available for role changes when no administrator can use the Users page.
+
 ### Dependencies
 
 `vendor/` is **not** committed. `composer install` builds it, and the deploy builds it on
@@ -437,7 +453,10 @@ Override audit fields are added by
 `2026_12_21_120000_add_override_audit_to_botkeeping_stock_requests`.
 
 The sidebar (`resources/views/_includes/sidebar.blade.php`) has "Orders" and "Stock Requests"
-items under the **Bigbyte App** treeview (the "App Orders" tab was removed).
+items under the **Bigbyte App** treeview (the "App Orders" tab was removed). The Bigbyte App
+menu and its pages are available to web accounts with the `user` or `admin` role. Order
+price overrides, stock approval/rejection, stock overrides, and completed-order deletion
+remain admin-only.
 
 ### Bigbyte App — Sales
 

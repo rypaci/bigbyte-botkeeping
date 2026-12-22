@@ -24,7 +24,7 @@
             <table class="table table-bordered table-striped table-hover">
                 <thead>
                     <tr>
-                        <th>S.No</th><th> {{ trans('Name') }} </th><th> {{ trans('user.email') }} </th><th class="actions">Actions</th>
+                        <th>S.No</th><th> {{ trans('Name') }} </th><th> {{ trans('user.email') }} </th><th>Profile role</th><th class="actions">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -34,6 +34,7 @@
                     <tr>
                         <td>{{ $x }}</td>
                         <td>{{ $item->name }}</td><td>{{ $item->email }}</td>
+                        <td>{{ ucwords(str_replace('_', ' ', $item->role ?: 'user')) }}</td>
                         <td>
                             <a href="{{ url('/user/' . $item->id) }}" class="btn btn-success btn-xs" title="View user"><i class="fa fa-eye"></i></a>
                             <a href="{{ url('/user/' . $item->id . '/edit') }}" class="btn btn-primary btn-xs" title="Edit user"><i class="fa fa-pencil"></i></a>
