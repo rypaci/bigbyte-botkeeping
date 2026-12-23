@@ -84,7 +84,7 @@
                 /* --}}
                 @foreach($invData as $value)
                 {{-- */
-                    $stock_qty_left = $value->total_added_qty - $value->sold_qty;
+                    $stock_qty_left = $value->total_added_qty - $value->sold_qty - $value->reserved_qty;
                 /* --}}
                 {!! Form::open(array('url' => 'inventory/save-srpriority','method'=>'POST')) !!}
                 <tr class="main-content">

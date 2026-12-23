@@ -22,6 +22,7 @@
         }
         .bigbyte-shop-image { flex: 0 0 210px; height: 210px; display: flex; align-items: center; justify-content: center; background: #e8eef3; overflow: hidden; }
         .bigbyte-shop-image img { width: 100%; height: 100%; object-fit: cover; }
+        .bigbyte-shop-image img.bigbyte-shop-no-image { object-fit: contain; padding: 10px; }
         .bigbyte-shop-placeholder { color: #718096; text-align: center; }
         .bigbyte-shop-placeholder i { display: block; font-size: 38px; margin-bottom: 6px; }
         .bigbyte-shop-card .box-body { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: column; }
@@ -31,6 +32,8 @@
         .bigbyte-shop-variants { flex: 1; max-height: 105px; overflow-y: auto; margin: 12px 0 0; padding-left: 18px; color: #596579; font-size: 12px; }
         .bigbyte-shop-variants li { margin-bottom: 3px; }
         .bigbyte-shop-card .box-footer { min-height: 70px; margin-top: auto; padding: 15px; border-top: 1px solid #edf0f4; border-radius: 0 0 16px 16px; }
+        .bigbyte-shop-content { padding-top: 8px; }
+        .bigbyte-shop-search { display: flex; justify-content: flex-end; align-items: center; margin: 8px 0; }
     </style>
 @endsection
 
@@ -41,7 +44,7 @@
         <p>Products shown in the BigByte App shop. Edit a product to update its details and size variants.</p>
     </section>
 
-    <section class="content">
+    <section class="content bigbyte-shop-content">
         @if(session('success'))
             <div class="alert alert-success">{{ session('success') }}</div>
         @endif
@@ -49,12 +52,28 @@
             <div class="alert alert-danger">{{ session('error') }}</div>
         @endif
 
+        <form method="GET" action="{{ url('bigbyte-app/shop') }}" class="form-inline bigbyte-shop-search" role="search">
+            <input type="hidden" name="status" value="{{ $status }}">
+            <div class="input-group" style="max-width: 520px; width: 100%;">
+                <label class="sr-only" for="bigbyte-shop-search">Search shop products</label>
+                <input id="bigbyte-shop-search" type="search" name="search" class="form-control" value="{{ $search }}" placeholder="Search products, SKU, barcode, or supplier" maxlength="100">
+                <span class="input-group-btn">
+                    <button class="btn btn-primary" type="submit" aria-label="Search shop">
+                        <i class="fa fa-search"></i> Search
+                    </button>
+                </span>
+            </div>
+            @if($search !== '')
+                <a class="btn btn-default" href="{{ url('bigbyte-app/shop?status=' . $status) }}" style="margin-left: 6px;">Clear</a>
+            @endif
+        </form>
+
         <ul class="nav nav-tabs" style="margin-bottom: 20px;">
             <li class="{{ $status === 'Active' ? 'active' : '' }}">
-                <a href="{{ url('bigbyte-app/shop?status=Active') }}" {{ $status === 'Active' ? 'aria-current=page' : '' }}>Active</a>
+                <a href="{{ url('bigbyte-app/shop?status=Active' . ($search !== '' ? '&search=' . urlencode($search) : '')) }}" {{ $status === 'Active' ? 'aria-current=page' : '' }}>Active</a>
             </li>
             <li class="{{ $status === 'Inactive' ? 'active' : '' }}">
-                <a href="{{ url('bigbyte-app/shop?status=Inactive') }}" {{ $status === 'Inactive' ? 'aria-current=page' : '' }}>Inactive</a>
+                <a href="{{ url('bigbyte-app/shop?status=Inactive' . ($search !== '' ? '&search=' . urlencode($search) : '')) }}" {{ $status === 'Inactive' ? 'aria-current=page' : '' }}>Inactive</a>
             </li>
         </ul>
 
@@ -70,17 +89,23 @@
                     <div class="box box-default bigbyte-shop-card">
                         <div class="bigbyte-shop-image">
                             @if($productImage && $productImage->image_name)
-                                <img src="{{ url('api/v1/product-images/' . $productImage->id) }}" alt="{{ $product->name }}">
+                                <img src="{{ url('api/v1/product-images/' . $productImage->id) }}"
+                                     alt="{{ $product->name }}"
+                                     onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.classList.add('bigbyte-shop-no-image');this.alt='No image uploaded';">
                             @else
-                                <div class="bigbyte-shop-placeholder">
-                                    <i class="fa fa-picture-o"></i>
-                                    No photo
-                                </div>
+                                <img class="bigbyte-shop-no-image" src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded">
                             @endif
                         </div>
                         <div class="box-body">
                             <h3 title="{{ $product->name }}">{{ $product->name }}</h3>
                             <div class="bigbyte-shop-price">&#8369;{{ number_format((float) $product->price, 2) }}</div>
+                            <div class="text-muted small" style="margin: 8px 0;">
+                                @if((bool) $product->has_variants)
+                                    Stock shown per size
+                                @else
+                                    {{ max(0, (int) $product->stock_remaining) }} in stock
+                                @endif
+                            </div>
                             <div class="text-muted">
                                 {{ $supplier ?: 'No supplier' }}
                                 <span class="pull-right label {{ $product->inventory_status === 'Active' ? 'label-success' : 'label-default' }}">
@@ -112,7 +137,15 @@
                 </div>
             @empty
                 <div class="col-xs-12">
-                    <div class="box box-default"><div class="box-body text-muted">No {{ strtolower($status) }} products found.</div></div>
+                    <div class="box box-default">
+                        <div class="box-body text-muted">
+                            @if($search !== '')
+                                No {{ strtolower($status) }} products matched “{{ $search }}”.
+                            @else
+                                No {{ strtolower($status) }} products found.
+                            @endif
+                        </div>
+                    </div>
                 </div>
             @endforelse
         </div>

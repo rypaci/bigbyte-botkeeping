@@ -32,12 +32,24 @@
 
         <div class="box box-primary">
             <div class="box-header with-border"><h3 class="box-title">Product details</h3></div>
-            <form id="bigbyte-app-product-edit-form" method="POST" action="{{ url('bigbyte-app/shop/' . $product->id) }}">
+            <form id="bigbyte-app-product-edit-form" method="POST" enctype="multipart/form-data" action="{{ url('bigbyte-app/shop/' . $product->id) }}">
                 {{ csrf_field() }}
                 <input type="hidden" name="_method" value="PATCH">
                 <div class="box-body">
                     <div class="row">
                         <div class="col-md-6">
+                            <div class="form-group">
+                                <label for="product_image">Shop card photo</label>
+                                <div style="max-width: 460px; height: 240px; padding: 8px; margin-bottom: 10px; display: flex; align-items: center; justify-content: center; background: #e8eef3; border: 1px solid #d5dce5; border-radius: 8px;">
+                                    <img id="product-image-preview"
+                                         src="{{ $productImage ? asset('uploads/images/' . $productImage->image_name) : asset('images/no_image.jpg') }}"
+                                         alt="{{ $productImage ? $product->name : 'No image uploaded' }}"
+                                         style="max-width: 100%; max-height: 100%; object-fit: contain;"
+                                         onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
+                                </div>
+                                <input id="product_image" class="form-control" type="file" name="product_image" accept="image/jpeg,image/png,image/gif,image/webp">
+                                <p class="help-block">Choose a new photo to replace the current shop card image. JPG, PNG, GIF, or WebP, up to 5 MB.</p>
+                            </div>
                             <div class="form-group">
                                 <label for="name">Product name</label>
                                 <input id="name" class="form-control" name="name" value="{{ old('name', $product->name) }}" required>
@@ -191,6 +203,14 @@
         }
         form.addEventListener('input', userChangedForm);
         form.addEventListener('change', userChangedForm);
+
+        var imageInput = document.getElementById('product_image');
+        var imagePreview = document.getElementById('product-image-preview');
+        imageInput.addEventListener('change', function () {
+            if (!imageInput.files || !imageInput.files[0]) return;
+            imagePreview.src = URL.createObjectURL(imageInput.files[0]);
+            imagePreview.alt = imageInput.files[0].name;
+        });
 
         var nextVariantIndex = {{ count($editVariants) }};
         $('#has-variants').on('change', function () {
