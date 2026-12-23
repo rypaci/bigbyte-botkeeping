@@ -103,19 +103,48 @@
 
             <div class="box box-primary">
                 <div class="box-header with-border">
-                    <h3 class="box-title">Completed Orders</h3>
-                    <span class="label label-success">{{ number_format($completedOrders->total()) }}</span>
+                    <h3 class="box-title">Order History</h3>
+                    <span class="label label-success">{{ number_format($completedOrders->total() + $cancelledOrders->total()) }}</span>
                 </div>
                 <div class="box-body">
-                    @if($completedOrders->count() === 0)
-                        <div class="text-center" style="padding: 32px 15px;">
-                            <i class="fa fa-shopping-bag" style="font-size: 34px; color: #9aa4af;"></i>
-                            <h4>No completed orders yet</h4>
-                            <p class="text-muted">Delivered, rejected, and cancelled orders will appear here.</p>
+                    <ul class="nav nav-tabs" role="tablist" style="margin-bottom: 15px;">
+                        <li class="active" role="presentation">
+                            <a href="#order-history-completed" role="tab" data-toggle="tab">
+                                Completed Orders <span class="label label-success">{{ number_format($completedOrders->total()) }}</span>
+                            </a>
+                        </li>
+                        <li role="presentation">
+                            <a href="#order-history-cancelled" role="tab" data-toggle="tab">
+                                Cancelled <span class="label label-danger">{{ number_format($cancelledOrders->total()) }}</span>
+                            </a>
+                        </li>
+                    </ul>
+                    <div class="tab-content">
+                        <div class="tab-pane active" id="order-history-completed" role="tabpanel">
+                            @if($completedOrders->count() === 0)
+                                <div class="text-center" style="padding: 32px 15px;">
+                                    <i class="fa fa-shopping-bag" style="font-size: 34px; color: #9aa4af;"></i>
+                                    <h4>No completed orders yet</h4>
+                                    <p class="text-muted">Delivered and picked-up orders will appear here.</p>
+                                </div>
+                            @else
+                                @include('bigbyte-app._orders-table', ['orders' => $completedOrders, 'showCancel' => false, 'showDelete' => $canDeleteCompletedOrders])
+                                <div class="text-center">{!! $completedOrders->appends(request()->except('completedPage', 'cancelledPage'))->render() !!}</div>
+                            @endif
                         </div>
-                    @else
-                        @include('bigbyte-app._orders-table', ['orders' => $completedOrders, 'showCancel' => false, 'showDelete' => $canDeleteCompletedOrders])
-                    @endif
+                        <div class="tab-pane" id="order-history-cancelled" role="tabpanel">
+                            @if($cancelledOrders->count() === 0)
+                                <div class="text-center" style="padding: 32px 15px;">
+                                    <i class="fa fa-ban" style="font-size: 34px; color: #9aa4af;"></i>
+                                    <h4>No cancelled orders</h4>
+                                    <p class="text-muted">Cancelled and rejected orders will appear here.</p>
+                                </div>
+                            @else
+                                @include('bigbyte-app._orders-table', ['orders' => $cancelledOrders, 'showCancel' => false, 'showDelete' => $canDeleteCompletedOrders])
+                                <div class="text-center">{!! $cancelledOrders->appends(request()->except('completedPage', 'cancelledPage'))->render() !!}</div>
+                            @endif
+                        </div>
+                    </div>
                 </div>
             </div>
         @endif

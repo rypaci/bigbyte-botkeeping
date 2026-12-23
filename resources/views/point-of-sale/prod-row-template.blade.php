@@ -5,6 +5,7 @@
   <td class="name">
 
     <input type="hidden" name="products[{num}][product_id]" class="product_id" />
+    <input type="hidden" name="products[{num}][variant_id]" class="variant_id" />
 
     <input type="text" name="products[{num}][name]" class="name" readonly />
 

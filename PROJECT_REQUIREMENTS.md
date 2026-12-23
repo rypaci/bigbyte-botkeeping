@@ -1,0 +1,73 @@
+# BigByte Project Requirements and Working Context
+
+Last reviewed: 2026-12-23
+
+This file records the user's persistent project preferences and the requirements established in this workspace. Treat it as living project context and update it when the user changes a requirement.
+
+## Project names and locations
+
+- **Web** always means the Laravel project at `C:\Users\PC\bigbyte-botkeeping`.
+- **App** always means the Flutter project at `C:\Users\PC\bigbyte-botkeeping\bigbyte-smart-water-monitoring`.
+- Work in the requested project and account for the shared Web/App data contract when changing order, inventory, image, or status behavior.
+
+## Versions and compatibility
+
+- Web uses Laravel Framework `5.2.*` (from `composer.json`). Use Laravel 5.2 compatible APIs and validation rules. In particular, do not use later validation rules such as `nullable`; database query `get()` and `pluck()` results may be arrays rather than Collections.
+- App `pubspec.yaml` version currently reads `1.2.1+10`; SDK constraint is `^3.7.2`.
+- Branch snapshot on 2026-12-23: Web `fix/web-shop-role-visibility`; App `feature/app-workflow-updates`. Branch names can change; check Git before branch-sensitive work.
+- Keep DM Sans as the visual font in both projects unless the user asks otherwise.
+
+## Local development setup
+
+The user's current Windows local test setup is:
+
+```powershell
+cd C:\Users\PC\bigbyte-botkeeping\
+php artisan serve --host=127.0.0.1 --port=8000
+
+cd C:\Users\PC\bigbyte-botkeeping\bigbyte-smart-water-monitoring\
+flutter run -d chrome --dart-define=BOTKEEPING_API_URL=http://127.0.0.1:8000
+```
+
+XAMPP Apache and MySQL may be running in the background. MySQL is used by Laravel; `artisan serve` serves the Laravel app. Keep local Flutter-to-Laravel CORS working, including preflight headers `Authorization`, `Cache-Control`, `Content-Type`, and `Pragma`. Binary file responses must receive headers via the Symfony response headers bag, not Laravel's `header()` method.
+
+## Orders and authorization
+
+- Staff order dashboards in App and Web play the supplied `new order ding.mp3` once for each pending order on first load in a signed-in session, and once when a newly submitted order is detected while the session remains active. Browser autoplay restrictions should queue the sound until the next user interaction rather than dropping it.
+- Orders are shared between App and Web through Botkeeping's SQL order records and the App order API. An override saved on either side must be visible in both.
+- Admin, branch manager, farm operator, and subscriber can override orders according to the user's stated role permissions. Subscriber can override pending and ongoing orders and perform the requested delivery/Maxim payment workflow; subscriber status changes must follow the permitted order workflow. Admin and branch manager can confirm customer and delivery payment proofs. Farm operator handles order approval and farm steps. Preserve role-specific actions and server-side authorization; a UI-only permission is insufficient.
+- Admin and branch manager have full-detail/status override capability as allowed by existing workflow rules. Farm operator and subscriber can edit order details, items, and price within their allowed pending/ongoing states. Do not let invalid transitions or closed orders be reopened accidentally.
+- Full override includes customer name/contact, fulfillment, payment method, delivery address, customer note, item quantities, adding/removing items, total, and (for roles permitted) status.
+- The App override item picker uses current active Shop inventory, shows available stock and variants, prevents over-adding, uses a trash icon to remove items, and closes after Add; tap `+` to reopen it. Keep its controls within the mobile dialog without horizontal overflow.
+- Changing items/pricing/fulfillment/payment after payment workflow has begun must invalidate stale proof/quote data and restart the order at the correct approval/payment step. App should progress according to saved status, not merely because a photo exists.
+- While payment proof is pending review, the customer-facing App should show a waiting-for-approval state instead of revealing a photo prematurely. Once proof is submitted and review is authorized, display it to the reviewers. If there is no uploaded image, show the agreed no-image placeholder clearly in both App and Web.
+- Keep completed/delivered and rejected/cancelled orders distinguishable. Web Bigbyte App Orders and Sales should provide separate completed and cancelled views. Cancelled/rejected orders must not deduct stock.
+- App order payment/status actions and their Web views must be consistent. Keep modal dialogs centered, theme-aligned, readable, and resistant to text overflow.
+
+## Inventory, Shop, and POS
+
+- Shop cards and order pickers must use accurate available stock. Show parent products and each sellable variant (for example `Crabs - XL`) with its own price and available stock.
+- Inventory availability must account for received stock, POS sales, delivered order deductions, and active reservations. Reserve stock for ongoing orders to prevent concurrent orders from exceeding stock; release reservations for cancellation/rejection and finalize/deduct when orders complete. Keep App and Web stock views aligned.
+- POS variants must preserve both `product_id` and `variant_id` through search, selection, save, edit, reports, and stock deduction. POS sales are stored in `p_o_s_sales` and line items in `p_o_s_soldstocks`; variant IDs belong on the sold-stock rows. A POS sale is not an App order.
+- Web POS autocomplete must search parent and variant entries with corresponding stock/price. Enter must add the selected item or show a clear error; never silently ignore failed lookup or invalid quantity.
+- POS Sales Reports can combine POS sales and completed App orders (App `delivered` status), include a source label, and preserve customer/date/payment filters. Keep the native data sources; do not copy App orders into `p_o_s_sales`.
+
+## Images
+
+- Product images should load in Shop cards, detail dialogs, order views, and Web admin editing. Image URLs from the local API must be reachable from the browser and support CORS.
+- Allow product/card photos to be edited in Web and App admin flows using a transport supported by each platform; do not pass unsupported `MultipartFile` objects through Dart IO when running Flutter Web.
+- Use the user's supplied `no image.jpg` placeholder for missing-image states, including order/payment/transaction views, with appropriate fit and bounds.
+- Do not show pending customer payment-proof photos before the order status allows review.
+
+## UI preferences
+
+- Keep existing Bigbyte theme colors. Override buttons use the requested light brown treatment.
+- In mobile Shop cards/details, center and size product photos deliberately; keep wording away from dialog edges and place close controls where requested. Preserve the top-right X close button and any requested separate Close action.
+- Avoid clipped/overflowing text and controls in order dialogs and tables.
+
+## Collaboration and delivery preferences
+
+- Do not push or publish changes unless the user explicitly asks to push those updates. User has asked to keep some work local for review; honor the latest push instruction for each task.
+- Do not run tests unless the user asks. For a requested fix, inspect the relevant code and perform only appropriate non-test checks (such as syntax/diff checks) unless told otherwise.
+- Preserve unrelated existing changes; do not reset/revert user work. Report what changed and what checks were run.
+- When the user asks about a project, apply these requirements before editing and check existing local project guidance first.
