@@ -85,7 +85,10 @@ class OrderInventoryReservationService
             if (!$variant) {
                 throw new RuntimeException('An ordered size variant no longer exists.');
             }
-            $available = (int) $variant->stock_qty - (isset($reservedVariants[$variantId]) ? $reservedVariants[$variantId] : 0);
+            $posVariantSold = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
+                ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variantId)->sum('qty') : 0;
+            $available = (int) $variant->stock_qty - $posVariantSold -
+                (isset($reservedVariants[$variantId]) ? $reservedVariants[$variantId] : 0);
             if ($available < $quantity) {
                 throw new RuntimeException('Not enough stock for ' . $variant->variant_name . '. Available: ' . max(0, $available) . '. This order needs ' . $quantity . '.');
             }

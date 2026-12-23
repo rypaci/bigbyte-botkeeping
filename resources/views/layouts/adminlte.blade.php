@@ -134,4 +134,121 @@
 })();
 </script>
 @yield('footer_script')
+@if(auth()->check() && auth()->user()->hasRole(['user', 'admin']))
+<script>
+(function () {
+    var storageKey = 'bigbyte.pending-order-dings.' + {{ (int) auth()->id() }} + '.' + {{ json_encode(session()->getId()) }};
+    var audioUrl = "{{ asset('assets/audio/new_order_ding.mp3') }}";
+    var queued = 0;
+    var playing = false;
+    var waitingForGesture = false;
+    var initialized = false;
+    var previousIds = {};
+    var unlockButton = null;
+
+    function showUnlockButton() {
+        if (unlockButton || !document.body) return;
+        unlockButton = document.createElement('button');
+        unlockButton.type = 'button';
+        unlockButton.textContent = 'Enable order sounds';
+        unlockButton.setAttribute('aria-label', 'Enable pending order sounds');
+        unlockButton.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:1100;border:0;border-radius:24px;padding:11px 16px;background:#203c96;color:#fff;font:600 14px DM Sans,Arial,sans-serif;box-shadow:0 3px 12px rgba(0,0,0,.24);cursor:pointer';
+        unlockButton.addEventListener('click', resumeOnGesture);
+        document.body.appendChild(unlockButton);
+    }
+
+    function hideUnlockButton() {
+        if (!unlockButton) return;
+        unlockButton.remove();
+        unlockButton = null;
+    }
+
+    try {
+        var saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+        if (saved && Array.isArray(saved.ids)) {
+            initialized = true;
+            previousIds = saved.ids.reduce(function (result, id) {
+                result[String(id)] = true;
+                return result;
+            }, {});
+            queued = Math.max(0, parseInt(saved.queued, 10) || 0);
+        }
+    } catch (error) {}
+
+    function saveState() {
+        try {
+            sessionStorage.setItem(storageKey, JSON.stringify({
+                ids: Object.keys(previousIds),
+                queued: queued
+            }));
+        } catch (error) {}
+    }
+
+    function resumeOnGesture() {
+        if (!waitingForGesture) return;
+        waitingForGesture = false;
+        window.removeEventListener('pointerdown', resumeOnGesture, true);
+        window.removeEventListener('keydown', resumeOnGesture, true);
+        hideUnlockButton();
+        playNext();
+    }
+
+    function playNext() {
+        if (playing || queued < 1) return;
+        playing = true;
+        var audio = new Audio(audioUrl);
+        var finished = false;
+        function finish(success) {
+            if (finished) return;
+            finished = true;
+            if (success) queued -= 1;
+            playing = false;
+            if (!success) {
+                waitingForGesture = true;
+                window.addEventListener('pointerdown', resumeOnGesture, true);
+                window.addEventListener('keydown', resumeOnGesture, true);
+                showUnlockButton();
+            }
+            saveState();
+            if (success) window.setTimeout(playNext, 250);
+        }
+        audio.addEventListener('ended', function () { finish(true); }, { once: true });
+        audio.addEventListener('error', function () { finish(false); }, { once: true });
+        audio.play().catch(function () {
+            finish(false);
+        });
+    }
+
+    function poll() {
+        fetch("{{ url('bigbyte-app/order-alerts/pending') }}", {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' }
+        }).then(function (response) {
+            if (!response.ok) throw new Error('Order alert request failed.');
+            return response.json();
+        }).then(function (body) {
+            var ids = Array.isArray(body.pending_ids) ? body.pending_ids.map(String) : [];
+            var recentIds = Array.isArray(body.recent_ids) ? body.recent_ids.map(String) : [];
+            var current = {};
+            ids.concat(recentIds).forEach(function (id) { current[id] = true; });
+            if (!initialized) {
+                queued += ids.length;
+                initialized = true;
+            } else {
+                recentIds.forEach(function (id) {
+                    if (!previousIds[id]) queued += 1;
+                });
+            }
+            previousIds = current;
+            saveState();
+            playNext();
+        }).catch(function () {});
+    }
+
+    poll();
+    window.setInterval(poll, 10000);
+})();
+</script>
+@endif
 </html>

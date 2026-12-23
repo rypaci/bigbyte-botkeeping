@@ -301,6 +301,7 @@ class POSController extends Controller
                 foreach ($request->products as $product) {
                     $product['sales_id'] = $pos_sales->id;
                     $product['date'] = $request->date;
+                    if (empty($product['variant_id'])) unset($product['variant_id']);
                     POS_soldstock::create($product);
                 }
             });
@@ -314,11 +315,17 @@ class POSController extends Controller
     public function show($id){
 
         $pos_records = POS_sales::findOrFail($id);
-        $pos_sold_products = POS_soldstock::from('p_o_s_soldstocks as sp')
-        ->leftjoin('products as p', 'sp.product_id', '=', 'p.id')
-        ->select('p.name', 'sp.qty', 'sp.price')
-        ->where('sp.sales_id', $id)
-        ->get();
+        $pos_sold_query = POS_soldstock::from('p_o_s_soldstocks as sp')
+            ->leftjoin('products as p', 'sp.product_id', '=', 'p.id')
+            ->select('p.name', 'sp.qty', 'sp.price')
+            ->where('sp.sales_id', $id);
+        if (Schema::hasTable('product_variants') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+            $pos_sold_query->leftjoin('product_variants as pv', 'sp.variant_id', '=', 'pv.id')
+                ->addSelect('pv.variant_name');
+        } else {
+            $pos_sold_query->addSelect(DB::raw('NULL as variant_name'));
+        }
+        $pos_sold_products = $pos_sold_query->get();
 
         $customer_id = $pos_records->customer_id;
 
@@ -333,12 +340,18 @@ class POSController extends Controller
 
         $pos_record = POS_sales::findOrFail($id);
 
-        $pos_sold_products = POS_soldstock::from('p_o_s_soldstocks as sp')
-        ->leftjoin('products as p', 'sp.product_id', '=', 'p.id')
-        ->select('sp.product_id', 'p.name', 'p.sr_priority', 'sp.qty', 'sp.price', 'sp.amount')
-        ->where('sp.sales_id', $id)
-        ->orderBy('sp.id')
-        ->get();
+        $pos_sold_query = POS_soldstock::from('p_o_s_soldstocks as sp')
+            ->leftjoin('products as p', 'sp.product_id', '=', 'p.id')
+            ->select('sp.product_id', 'p.name', 'p.sr_priority', 'sp.qty', 'sp.price', 'sp.amount')
+            ->where('sp.sales_id', $id)
+            ->orderBy('sp.id');
+        if (Schema::hasTable('product_variants') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+            $pos_sold_query->leftjoin('product_variants as pv', 'sp.variant_id', '=', 'pv.id')
+                ->addSelect('sp.variant_id', 'pv.variant_name');
+        } else {
+            $pos_sold_query->addSelect(DB::raw('NULL as variant_id'), DB::raw('NULL as variant_name'));
+        }
+        $pos_sold_products = $pos_sold_query->get();
 
         $customer = Customer::find($pos_record->customer_id);
         $customer_name = '';
@@ -384,6 +397,7 @@ class POSController extends Controller
             $rows[] = [
                 'sales_id' => $id,
                 'product_id' => $product['product_id'],
+                'variant_id' => !empty($product['variant_id']) ? (int) $product['variant_id'] : null,
                 'qty' => $product['qty'],
                 'price' => $price,
                 'amount' => $amount,
@@ -415,6 +429,7 @@ class POSController extends Controller
 
                 POS_soldstock::where('sales_id', $id)->delete();
                 foreach($rows as $row){
+                    if (empty($row['variant_id'])) unset($row['variant_id']);
                     POS_soldstock::create($row);
                 }
             });
@@ -574,7 +589,9 @@ class POSController extends Controller
             foreach ($variants as $variant) {
                 $variant->reserved_qty = (int) DB::table('inventory_order_reservations')
                     ->where('variant_id', $variant->id)->sum('quantity');
-                $variant->stock_qty = max(0, (int) $variant->stock_qty - $variant->reserved_qty);
+                $variant->pos_sold_qty = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
+                    ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variant->id)->sum('qty') : 0;
+                $variant->stock_qty = max(0, (int) $variant->stock_qty - $variant->reserved_qty - $variant->pos_sold_qty);
                 $variantStockByProduct[$variant->product_id][] = $variant;
             }
         }
@@ -830,25 +847,87 @@ class POSController extends Controller
     }
 
     function findProductAutoSuggest(Request $request){
+        $term = trim((string) $request->input('term', ''));
+        if ($term === '') return [];
+        $like = '%' . $term . '%';
+        $products = DB::table('products')->where('inventory_status', 'Active')
+            ->where(function ($query) use ($like, $term) {
+                $query->where('name', 'like', $like)->orWhere('sr_priority', 'like', $like)->orWhere('barcode', '=', $term);
+            })->orderBy('name')->orderBy('sr_priority')->limit(20)
+            ->get(['id', 'name', 'price', 'sr_priority', 'barcode']);
 
-        $s = $request->term;
-        $product = Product::select('id', 'name', 'sr_priority')
-            ->where('name', 'LIKE', "%$s%")
-            ->orderBy('name')
-            ->orderBy('sr_priority','ASC');
-        $products = $product->get();
         $response = [];
-        foreach($products as $c){
-            if(empty($c->sr_priority)){
-                $response[] = [ 'id' => $c->id, 'label' => $c->name, 'value' => $c->name ];
-            }else{
-                $response[] = [ 'id' => $c->id, 'label' => $c->name.' -> '.$c->sr_priority, 'value' => $c->name ];
+        $parentIds = [];
+        foreach ($products as $product) {
+            $parentIds[] = (int) $product->id;
+        }
+
+        $variants = [];
+        if (Schema::hasTable('product_variants') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+            $variants = DB::table('product_variants as pv')->join('products as p', 'p.id', '=', 'pv.product_id')
+                ->where('p.inventory_status', 'Active')
+                ->where(function ($query) use ($like, $parentIds) {
+                    $query->where('pv.variant_name', 'like', $like)
+                        ->orWhereRaw("CONCAT(p.name, ' - ', pv.variant_name) LIKE ?", [$like]);
+                    if (!empty($parentIds)) $query->orWhereIn('p.id', $parentIds);
+                })
+                ->orderBy('p.name')->orderBy('pv.variant_name')->limit(100)
+                ->get(['p.id', 'p.name', 'p.price as product_price', 'pv.id as variant_id', 'pv.variant_name', 'pv.price_override', 'pv.stock_qty']);
+        }
+
+        $variantProductIds = [];
+        foreach ($variants as $variant) {
+            $variantProductIds[(int) $variant->id] = true;
+        }
+
+        foreach ($products as $product) {
+            // Variant products must be selected as a concrete sellable size;
+            // showing the parent here would add stock against the wrong SKU.
+            if (isset($variantProductIds[(int) $product->id])) {
+                continue;
             }
+            $available = $this->posProductAvailableStock($product->id);
+            $label = trim($product->name . (!empty($product->sr_priority) ? ' - ' . $product->sr_priority : ''));
+            $response[] = [
+                'id' => (int) $product->id, 'variant_id' => null,
+                'label' => $label . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format((float) $product->price, 2),
+                'value' => $product->name,
+            ];
+        }
+
+        foreach ($variants as $variant) {
+            $available = $this->posVariantAvailableStock($variant->variant_id, $variant->stock_qty);
+            $price = $variant->price_override !== null ? (float) $variant->price_override : (float) $variant->product_price;
+            $response[] = [
+                'id' => (int) $variant->id, 'variant_id' => (int) $variant->variant_id,
+                'variant_name' => $variant->variant_name,
+                'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format($price, 2),
+                'value' => $variant->name . ' - ' . $variant->variant_name,
+            ];
         }
         return $response;
     }
 
     function findProduct(Request $request){
+
+        $requestedVariantId = (int) $request->input('variant_id', 0);
+        if ($requestedVariantId > 0) {
+            if (!Schema::hasTable('product_variants') || !Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+                return response()->json(['message' => 'Apply the latest POS variant stock migration before selling size variants.'], 409);
+            }
+            $productId = (int) $request->input('prod_id', 0);
+            $variantQuery = DB::table('product_variants as pv')
+                ->join('products as p', 'p.id', '=', 'pv.product_id')
+                ->where('pv.id', $requestedVariantId)
+                ->where('p.inventory_status', 'Active');
+            if ($productId > 0) $variantQuery->where('p.id', $productId);
+            $variant = $variantQuery->first(['p.*', 'pv.id as variant_id', 'pv.variant_name', 'pv.price_override', 'pv.stock_qty']);
+            if (!$variant) return [];
+            $variant->pro_id = (int) $variant->id;
+            $variant->available_stock = $this->posVariantAvailableStock($variant->variant_id, $variant->stock_qty);
+            if ($variant->price_override !== null) $variant->price = $variant->price_override;
+            return response()->json($variant);
+        }
 
         $s = $request->s;
 
@@ -864,7 +943,7 @@ class POSController extends Controller
 
             // $searchproduct = Product::find($request->prod_id);
             if($searchproduct) 
-                $searchproduct->name = trim( "{$searchproduct->name}");
+                $searchproduct->name = trim("{$searchproduct->name}");
 
             return $searchproduct? $searchproduct: [];
         }
@@ -879,6 +958,30 @@ class POSController extends Controller
         ->first();
 
         return $searchproduct? $searchproduct: [];
+    }
+
+    private function posProductAvailableStock($productId)
+    {
+        $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
+        $posSold = (float) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
+        $orderSold = Schema::hasTable('inventory_order_deductions')
+            ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
+        $reserved = Schema::hasTable('inventory_order_reservations')
+            ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
+        return max(0, $added - $posSold - $orderSold - $reserved);
+    }
+
+    private function posVariantAvailableStock($variantId, $stockQty, $excludedSalesId = null)
+    {
+        $sold = 0;
+        if (Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+            $soldQuery = DB::table('p_o_s_soldstocks')->where('variant_id', $variantId);
+            if ($excludedSalesId !== null) $soldQuery->where('sales_id', '<>', $excludedSalesId);
+            $sold = (int) $soldQuery->sum('qty');
+        }
+        $reserved = Schema::hasTable('inventory_order_reservations') && Schema::hasColumn('inventory_order_reservations', 'variant_id')
+            ? (int) DB::table('inventory_order_reservations')->where('variant_id', $variantId)->sum('quantity') : 0;
+        return max(0, (int) $stockQty - $sold - $reserved);
     }
 
     public function searchDateRange(Request $request){
@@ -1119,6 +1222,8 @@ class POSController extends Controller
 
     function publicFindProductAutoSuggest(Request $request){
 
+        return $this->findProductAutoSuggest($request);
+
         $s = $request->term;
         $product = Product::select('id', 'name', 'sr_priority')
             ->where('name', 'LIKE', "%$s%")
@@ -1138,6 +1243,8 @@ class POSController extends Controller
 
     function publicFindProduct(Request $request){
 
+        return $this->findProduct($request);
+
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
@@ -1152,7 +1259,7 @@ class POSController extends Controller
 
             // $searchproduct = Product::find($request->prod_id);
             if($searchproduct) 
-                $searchproduct->name = trim( "{$searchproduct->name}");
+                $searchproduct->name = trim("{$searchproduct->name}");
 
             return $searchproduct? $searchproduct: [];
         }
@@ -1249,6 +1356,7 @@ class POSController extends Controller
                 foreach ($request->products as $product) {
                     $product['sales_id'] = $pos_sales->id;
                     $product['date'] = $request->date;
+                    if (empty($product['variant_id'])) unset($product['variant_id']);
                     POS_soldstock::create($product);
                 }
             });
@@ -1442,14 +1550,29 @@ class POSController extends Controller
     private function assertAvailableStock($rows, $excludedSalesId = null)
     {
         $required = [];
+        $requiredVariants = [];
         foreach ($rows as $row) {
             $productId = isset($row['product_id']) ? (int) $row['product_id'] : 0;
             $quantity = isset($row['qty']) ? (float) $row['qty'] : 0;
             if ($productId < 1 || $quantity <= 0) {
                 throw new \RuntimeException('A POS item has an invalid product or quantity.');
             }
-            $required[$productId] = isset($required[$productId])
-                ? $required[$productId] + $quantity : $quantity;
+            if (!empty($row['variant_id'])) {
+                if (!Schema::hasTable('product_variants') || !Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+                    throw new \RuntimeException('Apply the latest POS variant stock migration before selling size variants.');
+                }
+                $variantId = (int) $row['variant_id'];
+                if (!isset($requiredVariants[$variantId])) {
+                    $requiredVariants[$variantId] = ['product_id' => $productId, 'quantity' => 0];
+                }
+                if ($requiredVariants[$variantId]['product_id'] !== $productId) {
+                    throw new \RuntimeException('A selected size does not belong to the selected product.');
+                }
+                $requiredVariants[$variantId]['quantity'] += $quantity;
+            } else {
+                $required[$productId] = isset($required[$productId])
+                    ? $required[$productId] + $quantity : $quantity;
+            }
         }
         $productIds = array_keys($required);
         sort($productIds);
@@ -1471,6 +1594,18 @@ class POSController extends Controller
             $available = $added - $sold - $orderSold - $reserved;
             if ($available + 0.00001 < $required[$productId]) {
                 throw new \RuntimeException('Not enough available stock for ' . $product->name . '. Available: ' . max(0, $available) . ', requested: ' . $required[$productId] . '.');
+            }
+        }
+
+        foreach ($requiredVariants as $variantId => $requiredVariant) {
+            $variant = DB::table('product_variants')->where('id', $variantId)
+                ->where('product_id', $requiredVariant['product_id'])->lockForUpdate()->first();
+            if (!$variant) {
+                throw new \RuntimeException('A selected product size no longer exists. Refresh the sale and try again.');
+            }
+            $available = $this->posVariantAvailableStock($variantId, $variant->stock_qty, $excludedSalesId);
+            if ($available + 0.00001 < $requiredVariant['quantity']) {
+                throw new \RuntimeException('Not enough available stock for ' . $variant->variant_name . '. Available: ' . max(0, $available) . ', requested: ' . $requiredVariant['quantity'] . '.');
             }
         }
     }

@@ -101,7 +101,10 @@ class BigbyteAppController extends Controller
                     $reserved = Schema::hasTable('inventory_order_reservations')
                         ? (int) DB::table('inventory_order_reservations')->where('variant_id', $variant->id)->sum('quantity')
                         : 0;
-                    $variant->stock_qty = max(0, (int) $variant->stock_qty - $reserved);
+                    $posSold = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
+                        ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variant->id)->sum('qty')
+                        : 0;
+                    $variant->stock_qty = max(0, (int) $variant->stock_qty - $reserved - $posSold);
                     return $variant;
                 })
                 ->groupBy('product_id')
@@ -348,6 +351,7 @@ class BigbyteAppController extends Controller
         $pendingOrders = null;
         $ongoingOrders = null;
         $completedOrders = null;
+        $cancelledOrders = null;
         $itemsByOrder = array();
         $ordersLoadError = false;
 
@@ -366,13 +370,19 @@ class BigbyteAppController extends Controller
                     ->paginate(25, ['*'], 'ongoingPage');
 
                 $completedOrders = DB::table('botkeeping_orders')
-                    ->whereIn('status', $this->completedStatuses)
+                    ->whereIn('status', ['delivered', 'pickedup'])
                     ->orderBy('ordered_at', 'desc')
                     ->orderBy('order_number', 'desc')
                     ->paginate(25, ['*'], 'completedPage');
 
+                $cancelledOrders = DB::table('botkeeping_orders')
+                    ->whereIn('status', ['cancelled', 'rejected'])
+                    ->orderBy('ordered_at', 'desc')
+                    ->orderBy('order_number', 'desc')
+                    ->paginate(25, ['*'], 'cancelledPage');
+
                 $orderIds = array();
-                foreach ([$pendingOrders, $ongoingOrders, $completedOrders] as $orders) {
+                foreach ([$pendingOrders, $ongoingOrders, $completedOrders, $cancelledOrders] as $orders) {
                     foreach ($orders as $order) {
                         $this->normalizeOrderHistoryRecord($order);
                         $orderIds[] = $order->firestore_order_id;
@@ -409,11 +419,50 @@ class BigbyteAppController extends Controller
             'pendingOrders',
             'ongoingOrders',
             'completedOrders',
+            'cancelledOrders',
             'itemsByOrder',
             'canDeleteCompletedOrders',
             'canOverrideOrderPrices',
             'ordersLoadError'
-        ));
+        ) + ['orderOverrideCatalog' => $canOverrideOrderPrices ? $this->orderOverrideCatalog() : []]);
+    }
+
+    /** Return pending App order IDs for the signed-in web order alert. */
+    public function pendingOrderAlerts()
+    {
+        $this->authorizeBigbyteAppAccess();
+        $pendingIds = Schema::hasTable('botkeeping_orders')
+            ? DB::table('botkeeping_orders')->where('status', 'submitted')
+                ->orderBy('ordered_at', 'asc')->get(['firestore_order_id'])
+            : [];
+        $recentIds = Schema::hasTable('botkeeping_orders')
+            ? DB::table('botkeeping_orders')->where('ordered_at', '>=', date('Y-m-d H:i:s', time() - 120))
+                ->get(['firestore_order_id'])
+            : [];
+
+        return response()->json([
+            'pending_ids' => $this->extractOrderAlertIds($pendingIds),
+            'recent_ids' => $this->extractOrderAlertIds($recentIds),
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    }
+
+    /** Normalize query rows across the array and Collection returns used by supported Laravel versions. */
+    private function extractOrderAlertIds($rows)
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                $id = isset($row['firestore_order_id']) ? $row['firestore_order_id'] : null;
+            } elseif (is_object($row)) {
+                $id = isset($row->firestore_order_id) ? $row->firestore_order_id : null;
+            } else {
+                $id = null;
+            }
+            if ($id !== null && $id !== '') {
+                $ids[] = (string) $id;
+            }
+        }
+        return $ids;
     }
 
     public function appOrders()
@@ -477,7 +526,7 @@ class BigbyteAppController extends Controller
             'itemsByOrder',
             'canOverrideOrderPrices',
             'ordersLoadError'
-        ));
+        ) + ['orderOverrideCatalog' => $canOverrideOrderPrices ? $this->orderOverrideCatalog() : []]);
     }
 
     public function showOrder($orderId)
@@ -633,6 +682,108 @@ class BigbyteAppController extends Controller
         }
 
         return $item;
+    }
+
+    private function orderOverrideCatalog()
+    {
+        if (!Schema::hasTable('products')) {
+            return [];
+        }
+
+        $products = collect(DB::table('products')
+            ->where('inventory_status', 'Active')
+            ->orderBy('name')
+            ->get([
+                'id', 'name', 'price',
+                Schema::hasColumn('products', 'has_variants') ? 'has_variants' : DB::raw('0 as has_variants'),
+            ]));
+        if ($products->isEmpty()) {
+            return [];
+        }
+
+        $productIds = $products->pluck('id')->all();
+        $added = Schema::hasTable('inventories')
+            ? DB::table('inventories')->whereIn('pro_id', $productIds)
+                ->select('pro_id', DB::raw('SUM(added_qty) as quantity'))->groupBy('pro_id')->pluck('quantity', 'pro_id')
+            : [];
+        $posSold = Schema::hasTable('p_o_s_soldstocks')
+            ? DB::table('p_o_s_soldstocks')->whereIn('product_id', $productIds)
+                ->select('product_id', DB::raw('SUM(qty) as quantity'))->groupBy('product_id')->pluck('quantity', 'product_id')
+            : [];
+        $orderDeductions = Schema::hasTable('inventory_order_deductions')
+            ? DB::table('inventory_order_deductions')->whereIn('product_id', $productIds)
+                ->select('product_id', DB::raw('SUM(quantity) as quantity'))->groupBy('product_id')->pluck('quantity', 'product_id')
+            : [];
+        $reservedProducts = Schema::hasTable('inventory_order_reservations')
+            ? DB::table('inventory_order_reservations')->whereIn('product_id', $productIds)
+                ->select('product_id', DB::raw('SUM(quantity) as quantity'))->groupBy('product_id')->pluck('quantity', 'product_id')
+            : [];
+
+        $imageNames = \App\AllImages::where('keys', 'prod_img')
+            ->whereIn('foreign_id', $productIds)->orderBy('id', 'desc')->get()
+            ->filter(function ($image) {
+                return $image->image_name && File::exists(public_path('uploads/images/' . $image->image_name));
+            })->groupBy('foreign_id')->map(function ($images) {
+                return $images->first()->image_name;
+            });
+
+        $variantRows = Schema::hasTable('product_variants') && Schema::hasColumn('botkeeping_order_items', 'variant_id')
+            ? collect(DB::table('product_variants')->whereIn('product_id', $productIds)
+                ->orderBy('variant_name')->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty'])
+            )
+            : collect();
+        $variantIds = $variantRows->pluck('id')->all();
+        $variantPosSold = !empty($variantIds) && Schema::hasTable('p_o_s_soldstocks') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
+            ? DB::table('p_o_s_soldstocks')->whereIn('variant_id', $variantIds)
+                ->select('variant_id', DB::raw('SUM(qty) as quantity'))->groupBy('variant_id')->pluck('quantity', 'variant_id')
+            : [];
+        $variantReserved = !empty($variantIds) && Schema::hasTable('inventory_order_reservations')
+            ? DB::table('inventory_order_reservations')->whereIn('variant_id', $variantIds)
+                ->select('variant_id', DB::raw('SUM(quantity) as quantity'))->groupBy('variant_id')->pluck('quantity', 'variant_id')
+            : [];
+        $variantsByProduct = $variantRows->groupBy('product_id');
+        $catalog = [];
+
+        foreach ($products as $product) {
+            $productId = (int) $product->id;
+            $productStock = max(0,
+                (int) ($added[$productId] ?? 0) - (int) ($posSold[$productId] ?? 0) -
+                (int) ($orderDeductions[$productId] ?? 0) - (int) ($reservedProducts[$productId] ?? 0)
+            );
+            $imageUrl = isset($imageNames[$productId])
+                ? url('uploads/images/' . $imageNames[$productId])
+                : '';
+            $variants = $variantsByProduct->get($productId, collect());
+            if ($variants->isEmpty() && (int) ($product->has_variants ?? 0) === 1) {
+                continue;
+            }
+            if ($variants->count() > 0) {
+                foreach ($variants as $variant) {
+                    $variantId = (int) $variant->id;
+                    $catalog[] = [
+                        'key' => 'v:' . $variantId,
+                        'product_id' => $productId,
+                        'variant_id' => $variantId,
+                        'name' => $product->name . ' - ' . $variant->variant_name,
+                        'price' => $variant->price_override !== null ? (float) $variant->price_override : (float) $product->price,
+                        'stock' => max(0, (int) $variant->stock_qty - (int) ($variantPosSold[$variantId] ?? 0) - (int) ($variantReserved[$variantId] ?? 0)),
+                        'image_url' => $imageUrl,
+                    ];
+                }
+            } else {
+                $catalog[] = [
+                    'key' => 'p:' . $productId,
+                    'product_id' => $productId,
+                    'variant_id' => null,
+                    'name' => $product->name,
+                    'price' => (float) $product->price,
+                    'stock' => $productStock,
+                    'image_url' => $imageUrl,
+                ];
+            }
+        }
+
+        return $catalog;
     }
 
     public function orderPhoto($orderId, $kind)
@@ -959,7 +1110,9 @@ class BigbyteAppController extends Controller
             return $this->orderPageFailure('sales schema check', $error);
         }
 
-        $orders = null;
+        $orders = collect();
+        $completedOrders = null;
+        $cancelledOrders = null;
         $posSales = null;
         $ordersItems = array();
         $ordersLoadError = false;
@@ -1060,12 +1213,21 @@ class BigbyteAppController extends Controller
 
         if ($tablesReady) {
             try {
-                $orderListQuery = DB::table('botkeeping_orders');
-                $applyDateFilter($orderListQuery, 'ordered_at');
-                $applyAppProductFilter($orderListQuery, 'botkeeping_orders.firestore_order_id');
-                $orders = $orderListQuery->whereIn('status', ['delivered', 'rejected', 'cancelled', 'pickedup'])
+                $completedOrdersQuery = DB::table('botkeeping_orders');
+                $applyDateFilter($completedOrdersQuery, 'ordered_at');
+                $applyAppProductFilter($completedOrdersQuery, 'botkeeping_orders.firestore_order_id');
+                $completedOrders = $completedOrdersQuery->whereIn('status', ['delivered', 'pickedup'])
                     ->orderBy('ordered_at', 'desc')
-                    ->paginate(25, ['*'], 'salesPage');
+                    ->paginate(25, ['*'], 'completedSalesPage');
+
+                $cancelledOrdersQuery = DB::table('botkeeping_orders');
+                $applyDateFilter($cancelledOrdersQuery, 'ordered_at');
+                $applyAppProductFilter($cancelledOrdersQuery, 'botkeeping_orders.firestore_order_id');
+                $cancelledOrders = $cancelledOrdersQuery->whereIn('status', ['rejected', 'cancelled'])
+                    ->orderBy('ordered_at', 'desc')
+                    ->paginate(25, ['*'], 'cancelledSalesPage');
+
+                $orders = collect(array_merge($completedOrders->items(), $cancelledOrders->items()));
                 if ($selectedProductId > 0 && $orders->count() > 0) {
                     $orderIds = array();
                     foreach ($orders as $order) {
@@ -1401,7 +1563,7 @@ class BigbyteAppController extends Controller
         $monthLabels = $chartMonths;
 
         return $this->renderOrderPage('bigbyte-app.sales', compact(
-            'tablesReady', 'posTablesReady', 'orders', 'posSales', 'ordersItems',
+            'tablesReady', 'posTablesReady', 'completedOrders', 'cancelledOrders', 'posSales', 'ordersItems',
             'ordersLoadError', 'posLoadError', 'salesMetrics', 'nonSalesMetrics',
             'posMetrics', 'combinedMetrics', 'appCostAvailable', 'appMonthlyRevenue',
             'appMonthlySales', 'appMonthlyExpenses', 'posMonthlySales',
@@ -1493,6 +1655,11 @@ class BigbyteAppController extends Controller
         }
         $selectedItemIds = array_values(array_unique(array_map('intval', (array) $request->input('selected_item_ids', []))));
         $itemQuantities = (array) $request->input('item_quantities', []);
+        $removedItemIds = array_values(array_unique(array_map('intval', (array) $request->input('remove_item_ids', []))));
+        $addedItems = (array) $request->input('added_items', []);
+        $catalog = $this->orderOverrideCatalog();
+        $catalogByKey = [];
+        foreach ($catalog as $catalogItem) $catalogByKey[$catalogItem['key']] = $catalogItem;
         $clearOverride = filter_var($request->input('clear_override', false), FILTER_VALIDATE_BOOLEAN);
         $overrideStatus = trim((string) $request->input('override_status', ''));
         $detailFields = [
@@ -1533,7 +1700,7 @@ class BigbyteAppController extends Controller
                 ->with('error', 'Choose a valid order status.');
         }
         if (($value !== '' && $clearOverride) ||
-            ($value === '' && !$clearOverride && empty($selectedItemIds) && $overrideStatus === '' && !$hasDetailChanges)) {
+            ($value === '' && !$clearOverride && empty($selectedItemIds) && empty($removedItemIds) && empty($addedItems) && $overrideStatus === '' && !$hasDetailChanges)) {
             return redirect('bigbyte-app/order-history')
                 ->with('error', 'Choose a new status, change an item quantity, enter a new total, or clear the total override.');
         }
@@ -1545,9 +1712,27 @@ class BigbyteAppController extends Controller
                     ->with('error', 'Enter a whole quantity greater than zero for each selected item.');
             }
         }
+        foreach ($removedItemIds as $itemId) {
+            if ($itemId < 1) {
+                return redirect('bigbyte-app/order-history')->with('error', 'Refresh the order and try removing the item again.');
+            }
+        }
+        foreach ($addedItems as $addedItem) {
+            if (!is_array($addedItem)) {
+                return redirect('bigbyte-app/order-history')->with('error', 'Choose an available shop item and enter a valid quantity.');
+            }
+            $catalogKey = isset($addedItem['catalog_key']) ? (string) $addedItem['catalog_key'] : '';
+            $quantity = isset($addedItem['quantity']) ? filter_var($addedItem['quantity'], FILTER_VALIDATE_INT) : false;
+            if (!isset($catalogByKey[$catalogKey]) || $quantity === false || $quantity < 1) {
+                return redirect('bigbyte-app/order-history')->with('error', 'Choose an available shop item and enter a whole quantity greater than zero.');
+            }
+            if ((int) $catalogByKey[$catalogKey]['stock'] < (int) $quantity) {
+                return redirect('bigbyte-app/order-history')->with('error', 'There is not enough available stock for ' . $catalogByKey[$catalogKey]['name'] . '.');
+            }
+        }
 
         try {
-            $result = DB::transaction(function () use ($request, $orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $overrideStatus, $detailFields, $hasDetailChanges) {
+            $result = DB::transaction(function () use ($request, $orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $removedItemIds, $addedItems, $catalogByKey, $overrideStatus, $detailFields, $hasDetailChanges) {
                 $order = DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)
                     ->lockForUpdate()
@@ -1555,9 +1740,15 @@ class BigbyteAppController extends Controller
                 if (!$order) {
                     throw new \RuntimeException('Order not found.');
                 }
-                $hasPriceChanges = $value !== '' || $clearOverride || !empty($selectedItemIds);
-                if ($hasPriceChanges && !in_array($order->status, ['submitted', 'approved', 'item_photo_sent'], true)) {
-                    throw new \RuntimeException('The order total can only be changed before payment begins.');
+                $hasItemChanges = !empty($selectedItemIds) || !empty($removedItemIds) || !empty($addedItems);
+                $hasPriceChanges = $value !== '' || $clearOverride || $hasItemChanges;
+                $editableStatuses = [
+                    'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+                    'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
+                    'delivery_payment_received', 'out_for_delivery',
+                ];
+                if ($hasPriceChanges && !in_array($order->status, $editableStatuses, true)) {
+                    throw new \RuntimeException('Items and totals can only be overridden while an order is pending or ongoing.');
                 }
 
                 if (!empty($selectedItemIds)) {
@@ -1566,7 +1757,7 @@ class BigbyteAppController extends Controller
                         ->whereIn('id', $selectedItemIds)
                         ->lockForUpdate()
                         ->get(['id', 'quantity', 'base_quantity']);
-                    if ($items->count() !== count($selectedItemIds)) {
+                    if (count($items) !== count($selectedItemIds)) {
                         throw new \RuntimeException('A selected order item could not be found. Refresh the order and try again.');
                     }
                     foreach ($items as $item) {
@@ -1577,6 +1768,51 @@ class BigbyteAppController extends Controller
                             'quantity' => (int) $itemQuantities[$item->id],
                         ]);
                     }
+                }
+
+                $allChangingIds = array_values(array_unique(array_merge($selectedItemIds, $removedItemIds)));
+                if (!empty($allChangingIds)) {
+                    $foundIds = array_map('intval', DB::table('botkeeping_order_items')
+                        ->where('firestore_order_id', $orderId)->whereIn('id', $allChangingIds)
+                        ->lockForUpdate()->pluck('id'));
+                    if (count($foundIds) !== count($allChangingIds)) {
+                        throw new \RuntimeException('An order item could not be found. Refresh the order and try again.');
+                    }
+                }
+
+                if (!empty($removedItemIds)) {
+                    $remainingCount = DB::table('botkeeping_order_items')->where('firestore_order_id', $orderId)->count() - count($removedItemIds) + count($addedItems);
+                    if ($remainingCount < 1) {
+                        throw new \RuntimeException('An order must keep at least one item.');
+                    }
+                    DB::table('botkeeping_order_items')->where('firestore_order_id', $orderId)
+                        ->whereIn('id', $removedItemIds)->delete();
+                }
+
+                foreach ($addedItems as $addedItem) {
+                    $catalogItem = $catalogByKey[(string) $addedItem['catalog_key']];
+                    $quantity = (int) $addedItem['quantity'];
+                    $unitPrice = (float) $catalogItem['price'];
+                    $now = date('Y-m-d H:i:s');
+                    $orderItemData = [
+                        'botkeeping_order_id' => (int) $order->id,
+                        'firestore_order_id' => $orderId,
+                        'product_id' => (int) $catalogItem['product_id'],
+                        'product_name' => $catalogItem['name'],
+                        'quantity' => $quantity,
+                        'base_quantity' => $quantity,
+                        'unit_price' => $unitPrice,
+                        'base_unit_price' => $unitPrice,
+                        'line_total' => round($unitPrice * $quantity, 2),
+                        'base_line_total' => round($unitPrice * $quantity, 2),
+                        'image_url' => $catalogItem['image_url'],
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+                    if (Schema::hasColumn('botkeeping_order_items', 'variant_id')) {
+                        $orderItemData['variant_id'] = $catalogItem['variant_id'];
+                    }
+                    DB::table('botkeeping_order_items')->insert($orderItemData);
                 }
 
                 if ($value !== '') {
@@ -1592,6 +1828,9 @@ class BigbyteAppController extends Controller
                 $now = date('Y-m-d H:i:s');
                 $orderUpdates = ['updated_at' => $now];
                 $detailsUpdated = false;
+                $workflowDetailsChanged =
+                    ($request->has('fulfillment') && $request->input('fulfillment') !== $order->fulfillment) ||
+                    ($request->has('payment_method') && $request->input('payment_method') !== $order->payment_method);
                 foreach (array_keys($detailFields) as $field) {
                     if (array_key_exists($field, $request->all())) {
                         $newValue = trim((string) $request->input($field));
@@ -1618,9 +1857,29 @@ class BigbyteAppController extends Controller
                     $orderUpdates['price_override'] = $override;
                 }
 
-                if ($statusChanged || !empty($selectedItemIds)) {
+                $workflowRestarted = ($hasPriceChanges || $workflowDetailsChanged) && in_array($order->status, [
+                    'item_photo_sent', 'payment_submitted', 'payment_received', 'delivery_fee_requested',
+                    'delivery_payment_submitted', 'delivery_payment_received', 'out_for_delivery',
+                ], true);
+                if ($workflowRestarted && $statusChanged) {
+                    throw new \RuntimeException('Save the item or payment detail changes first. Then continue the order through its payment steps.');
+                }
+                if ($workflowRestarted) {
+                    $orderUpdates['status'] = 'approved';
+                    foreach ([
+                        'item_photo_url', 'payment_proof_url', 'payment_submitted_at', 'payment_received_at',
+                        'delivery_fee_amount', 'delivery_quote_url', 'delivery_payment_proof_url',
+                        'delivery_payment_submitted_at', 'delivery_payment_received_at', 'out_for_delivery_at',
+                    ] as $column) {
+                        if (Schema::hasColumn('botkeeping_orders', $column)) $orderUpdates[$column] = null;
+                    }
+                }
+
+                if ($statusChanged || $hasItemChanges || $workflowRestarted) {
                     $reservationService = new \App\Services\OrderInventoryReservationService();
-                    $targetStatus = $statusChanged ? $overrideStatus : $order->status;
+                    $targetStatus = isset($orderUpdates['status'])
+                        ? $orderUpdates['status']
+                        : ($statusChanged ? $overrideStatus : $order->status);
                     if (in_array($targetStatus, ['rejected', 'cancelled'], true)) {
                         $reservationService->release($orderId);
                     } elseif (in_array($targetStatus, [
@@ -1633,6 +1892,7 @@ class BigbyteAppController extends Controller
                             $reservationService->finalize($orderId);
                         }
                     } elseif ($targetStatus === 'submitted') {
+                        $reservationService->reserve($orderId);
                         $reservationService->release($orderId);
                     }
                 }
@@ -1645,9 +1905,12 @@ class BigbyteAppController extends Controller
                     'total' => isset($total) ? $total : (float) $order->total,
                     'overridden' => $override !== null,
                     'quantities_updated' => !empty($selectedItemIds),
+                    'items_added' => count($addedItems),
+                    'items_removed' => count($removedItemIds),
                     'details_updated' => $detailsUpdated,
                     'cleared_override' => $clearOverride,
                     'status_changed' => $statusChanged,
+                    'workflow_restarted' => $workflowRestarted,
                     'status_requested' => $overrideStatus !== '',
                 ];
             });
@@ -1674,11 +1937,20 @@ class BigbyteAppController extends Controller
             } else {
                 $messages[] = 'Order status updated.';
             }
+        if ($result['workflow_restarted']) {
+            $messages[] = 'Item or payment details changed. The order returned to approval and its old payment proofs were cleared.';
+        }
         } elseif ($result['status_requested']) {
             $messages[] = 'Order status was already set to that value.';
         }
         if ($result['quantities_updated']) {
             $messages[] = 'Selected item quantities updated.';
+        }
+        if ($result['items_added'] > 0) {
+            $messages[] = $result['items_added'] . ' shop item' . ($result['items_added'] === 1 ? '' : 's') . ' added.';
+        }
+        if ($result['items_removed'] > 0) {
+            $messages[] = $result['items_removed'] . ' item' . ($result['items_removed'] === 1 ? '' : 's') . ' removed.';
         }
         if ($result['details_updated']) {
             $messages[] = 'Customer and order details updated.';

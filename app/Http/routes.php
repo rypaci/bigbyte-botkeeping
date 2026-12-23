@@ -333,6 +333,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('bigbyte-app/shop/{id}/edit', 'BigbyteAppController@editShopProduct')->where('id', '[0-9]+');
     Route::patch('bigbyte-app/shop/{id}', 'BigbyteAppController@updateShopProduct')->where('id', '[0-9]+');
     Route::get('bigbyte-app/order-history', 'BigbyteAppController@orderHistory');
+    Route::get('bigbyte-app/order-alerts/pending', 'BigbyteAppController@pendingOrderAlerts');
     Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::get('bigbyte-app/order-history/{orderId}/photo/{kind}', 'BigbyteAppController@orderPhoto')

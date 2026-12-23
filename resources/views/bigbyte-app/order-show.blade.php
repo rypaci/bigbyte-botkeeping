@@ -37,6 +37,7 @@
                         ? strtolower((string) $order->fulfillment)
                         : '';
                     $isPickup = $fulfillment === 'pickup';
+                    $isWalkIn = isset($order->order_source) && $order->order_source === 'walk_in';
                     $paymentMethod = isset($order->payment_method) && $order->payment_method !== ''
                         ? strtolower((string) $order->payment_method)
                         : 'gcash';
@@ -143,29 +144,43 @@
                     </div>
                 </div>
 
-                <h4>Order item photo</h4>
-                <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
-                    @if(isset($order->item_photo_url) && !empty($order->item_photo_url))
-                        <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/item') }}"
-                             alt="Order item photo"
-                             style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
-                             onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
-                    @else
-                        <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
-                    @endif
-                </div>
+                @if($status === 'submitted')
+                    <div class="alert alert-info"><i class="fa fa-clock-o"></i> Waiting for farm operator approval.</div>
+                @elseif($status === 'approved')
+                    <div class="alert alert-info"><i class="fa fa-clock-o"></i> {{ $isWalkIn ? ($paymentMethod === 'cash' ? 'Waiting for cash payment at pickup.' : 'Waiting for walk-in payment proof.') : 'Waiting for the farm to send the item photo.' }}</div>
+                @endif
 
-                <h4>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in payment proof' : 'Customer payment proof' }}</h4>
-                <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
-                    @if(!empty($order->payment_proof_url))
-                        <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/payment') }}"
-                             alt="Payment proof"
-                             style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
-                             onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
-                    @else
-                        <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
-                    @endif
-                </div>
+                @if(!in_array($status, ['submitted', 'approved'], true))
+                    <h4>Order item photo</h4>
+                    <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
+                        @if(!empty($order->item_photo_url))
+                            <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/item') }}"
+                                 alt="Order item photo"
+                                 style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
+                                 onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
+                        @else
+                            <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
+                        @endif
+                    </div>
+                @endif
+
+                @if($status === 'item_photo_sent' && empty($order->payment_proof_url))
+                    <div class="alert alert-info"><i class="fa fa-clock-o"></i> {{ $isCashPickup ? 'Cash is due at pickup.' : 'Waiting for customer payment proof.' }}</div>
+                @elseif($status === 'payment_submitted' && empty($order->payment_proof_url))
+                    <div class="alert alert-info"><i class="fa fa-clock-o"></i> Payment submitted. Waiting for confirmation.</div>
+                @elseif(!in_array($status, ['submitted', 'approved'], true))
+                    <h4>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in payment proof' : 'Customer payment proof' }}</h4>
+                    <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
+                        @if(!empty($order->payment_proof_url))
+                            <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/payment') }}"
+                                 alt="Payment proof"
+                                 style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
+                                 onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
+                        @else
+                            <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
+                        @endif
+                    </div>
+                @endif
                 @if(!empty($canOverrideOrderPrices) && $status === 'payment_submitted')
                     <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#confirm-customer-payment-{{ (int) $order->order_number }}">
                         <i class="fa fa-check"></i> Confirm customer payment
@@ -173,29 +188,37 @@
                 @endif
 
                 @if(isset($order->fulfillment) && strtolower((string) $order->fulfillment) === 'delivery')
-                    <h4>Maxim delivery fee screenshot</h4>
-                    <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
-                        @if(!empty($order->delivery_quote_url))
-                            <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_quote') }}"
-                                 alt="Maxim delivery fee screenshot"
-                                 style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
-                                 onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
-                        @else
-                            <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
-                        @endif
-                    </div>
+                    @if($status === 'delivery_fee_requested' && empty($order->delivery_quote_url))
+                        <div class="alert alert-info"><i class="fa fa-clock-o"></i> Waiting for the Maxim delivery fee screenshot.</div>
+                    @elseif(!in_array($status, ['submitted', 'approved'], true))
+                        <h4>Maxim delivery fee screenshot</h4>
+                        <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
+                            @if(!empty($order->delivery_quote_url))
+                                <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_quote') }}"
+                                     alt="Maxim delivery fee screenshot"
+                                     style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
+                                     onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
+                            @else
+                                <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
+                            @endif
+                        </div>
+                    @endif
 
-                    <h4>Customer delivery payment proof</h4>
-                    <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
-                        @if(!empty($order->delivery_payment_proof_url))
-                            <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_payment') }}"
-                                 alt="Customer delivery payment proof"
-                                 style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
-                                 onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
-                        @else
-                            <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
-                        @endif
-                    </div>
+                    @if($status === 'delivery_payment_submitted' && empty($order->delivery_payment_proof_url))
+                        <div class="alert alert-info"><i class="fa fa-clock-o"></i> Delivery payment submitted. Waiting for confirmation.</div>
+                    @elseif(!in_array($status, ['submitted', 'approved'], true))
+                        <h4>Customer delivery payment proof</h4>
+                        <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
+                            @if(!empty($order->delivery_payment_proof_url))
+                                <img src="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/photo/delivery_payment') }}"
+                                     alt="Customer delivery payment proof"
+                                     style="display: block; width: 100%; height: 260px; max-height: 420px; margin: 0 auto; object-fit: contain;"
+                                     onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.alt='No image uploaded';">
+                            @else
+                                <img src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded" style="display:block;width:100%;height:260px;object-fit:contain;">
+                            @endif
+                        </div>
+                    @endif
                     @if(!empty($canOverrideOrderPrices) && $status === 'delivery_payment_submitted')
                         <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#confirm-maxim-payment-{{ (int) $order->order_number }}">
                             <i class="fa fa-check"></i> Confirm Maxim delivery payment

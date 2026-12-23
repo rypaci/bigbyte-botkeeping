@@ -3,6 +3,13 @@
     $('#prod_ajax').autocomplete({
         source: '{{ url("point-of-sale/find-product-autosuggest") }}',
         minLength: 2,
+        select: function(event, ui){ $(this).data('selected-product', ui.item); }
+    });
+    $('#prod_ajax').on('input', function(){
+        var selectedProduct = $(this).data('selected-product');
+        if(!selectedProduct || selectedProduct.value !== $(this).val()){
+            $(this).removeData('selected-product');
+        }
     });
 
     $('#cust_ajax').autocomplete({
@@ -226,38 +233,39 @@
     $('.btn-enter').on('click', function(){
 
         var s = ($('.search_prod').val()).trim();
-        if( !s ) return;
+        if( !s ){
+            $("h3.err-title").html("<strong style='color: red;'>Select a product from the suggestions first.</strong>");
+            return;
+        }
 
         var qty = $('[name=qty]').val() * 1;
 
-        if( !qty ){
+        if( !Number.isInteger(qty) || qty < 1 ){
 
-            alert("Please Enter a valid quantity");
+            $("h3.err-title").html("<strong style='color: red;'>Enter a whole quantity greater than zero.</strong>");
             return;
 
         }
 
         var request = { s: s };
         var search_ui = $('.search_prod').data('ui-autocomplete');
-
-        if( search_ui && search_ui.selectedItem ){
-
-            request.prod_id = search_ui.selectedItem.id;
+        var selectedProduct = $('.search_prod').data('selected-product') || (search_ui && search_ui.selectedItem);
+        if(selectedProduct && selectedProduct.value === s){
+            request.prod_id = selectedProduct.id;
+            if(selectedProduct.variant_id) request.variant_id = selectedProduct.variant_id;
         }
 
+        $("h3.err-title").html(" ");
         $.get('{{url("point-of-sale/find-product")}}', request, function(data){
 
             if(data && Object.keys(data).length){
                 
                 // console.log(data);
                 var request_qty = $(".prod-qty").val();
-                var remaining_stocks = 0;
-                var sold_qty = data.sold_qty;
-                var total_stock = data.total_added_qty;
+                var remaining_stocks = data.available_stock !== undefined
+                    ? Number(data.available_stock)
+                    : Number(data.total_added_qty) - Number(data.sold_qty);
                 var inventory_status = data.inventory_status;
-
-                remaining_stocks = total_stock - sold_qty;
-                console.log(remaining_stocks);
 
                 if(remaining_stocks < request_qty && inventory_status == 'Active'){
                     $("h3.err-title").html("<strong style='color: red;'>Sorry!!! Stock quantity left is "+remaining_stocks+" only. Thank you.</strong>");
@@ -278,7 +286,8 @@
                 var $tr = $('.table-product-info tr.prod-row:last-child');
 
                 $tr.find('input.product_id').val( data.id );
-                $tr.find('input.name').val( data.name );
+                $tr.find('input.variant_id').val( data.variant_id || '' );
+                $tr.find('input.name').val( data.name + (data.variant_name ? ' - ' + data.variant_name : '') );
                 $tr.find('input.qty').val( qty );
                 $tr.find('input.price').val( parseFloat(data.price).toFixed(2) );
                 $tr.find('input.subtotal').val( parseFloat(data.price * qty).toFixed(2) );                
@@ -289,9 +298,17 @@
                 do_products_total();
                 calculateBalance();
                 $('.search_prod').val("");
+                $('.search_prod').removeData('selected-product');
                 $('.prod-qty').val("");
+            } else {
+                $("h3.err-title").html("<strong style='color: red;'>Could not find that product. Select it from the suggestions and try again.</strong>");
             }
-        }, 'json');
+        }, 'json').fail(function(xhr){
+            var message = xhr.responseJSON && xhr.responseJSON.message
+                ? xhr.responseJSON.message
+                : 'Could not load the selected product. Please try again.';
+            $("h3.err-title").html("<strong style='color: red;'>" + $('<div>').text(message).html() + "</strong>");
+        });
     });
 
     

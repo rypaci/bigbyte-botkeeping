@@ -3,7 +3,9 @@
     $('#prod_ajax').autocomplete({
         source: '{{ url("pos-product-autosuggest") }}',
         minLength: 2,
+        select: function(event, ui){ $(this).data('selected-product', ui.item); }
     });
+    $('#prod_ajax').on('input', function(){ $(this).removeData('selected-product'); });
 
     $('#cust_ajax').autocomplete({
         source: '{{ url("find-customer-autosuggest") }}',
@@ -215,10 +217,10 @@
 
         var request = { s: s };
         var search_ui = $('.search_prod').data('ui-autocomplete');
-
-        if( search_ui && search_ui.selectedItem ){
-
-            request.prod_id = search_ui.selectedItem.id;
+        var selectedProduct = $('.search_prod').data('selected-product') || (search_ui && search_ui.selectedItem);
+        if(selectedProduct && selectedProduct.value === s){
+            request.prod_id = selectedProduct.id;
+            if(selectedProduct.variant_id) request.variant_id = selectedProduct.variant_id;
         }
 
         $.get('{{url("pos-find-product")}}', request, function(data){
@@ -234,12 +236,10 @@
                 
                 // console.log(data);
                 var request_qty = $(".prod-qty").val();
-                var remaining_stocks = 0;
-                var sold_qty = data.sold_qty;
-                var total_stock = data.total_added_qty;
+                var remaining_stocks = data.available_stock !== undefined
+                    ? Number(data.available_stock)
+                    : Number(data.total_added_qty) - Number(data.sold_qty);
                 var inventory_status = data.inventory_status;
-
-                remaining_stocks = total_stock - sold_qty;
 
                 if(remaining_stocks < request_qty && inventory_status == 'Active'){
                     $("h3.err-title").html("<strong style='color: red;'>Sorry!!! Stock quantity left is "+remaining_stocks+" only. Thank you.</strong>");
@@ -260,7 +260,8 @@
                 var $tr = $('.table-product-info tr.prod-row:last-child');
 
                 $tr.find('input.product_id').val( data.id );
-                $tr.find('input.name').val( data.name );
+                $tr.find('input.variant_id').val( data.variant_id || '' );
+                $tr.find('input.name').val( data.name + (data.variant_name ? ' - ' + data.variant_name : '') );
                 $tr.find('input.qty').val( qty );
                 $tr.find('input.price').val( parseFloat(data.price).toFixed(2) );
                 $tr.find('input.subtotal').val( parseFloat(data.price * qty).toFixed(2) );                
