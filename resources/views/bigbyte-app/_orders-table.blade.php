@@ -1,3 +1,17 @@
+<style>
+    .btn-override-brown {
+        color: #3b2b1b;
+        background-color: #d8b68c;
+        border-color: #c5a276;
+    }
+    .btn-override-brown:hover,
+    .btn-override-brown:focus,
+    .btn-override-brown:active {
+        color: #2f2114;
+        background-color: #cba77a;
+        border-color: #b89061;
+    }
+</style>
 <div class="table-responsive orders-table-responsive">
     <table class="table table-bordered table-striped table-hover bigbyte-orders-table">
         <thead>
@@ -163,7 +177,7 @@
                     <td style="white-space: nowrap; min-width: 160px; padding-left: 18px; border-left: 1px solid #e5e5e5;">
                         <div role="group" aria-label="Order actions" style="display: inline-flex; align-items: center; gap: 4px;">
                             @if(isset($showOverride) && $showOverride)
-                                <button type="button" class="btn btn-info btn-xs" data-toggle="modal" data-target="#order-price-override-{{ (int)$order->id }}" title="Override order details">
+                                <button type="button" class="btn btn-override-brown btn-xs" data-toggle="modal" data-target="#order-price-override-{{ (int)$order->id }}" title="Override order details">
                                     <i class="fa fa-pencil"></i> Override
                                 </button>
                                 <div class="modal fade" id="order-price-override-{{ (int)$order->id }}" tabindex="-1" role="dialog" aria-labelledby="order-price-override-title-{{ (int)$order->id }}">
@@ -176,28 +190,68 @@
                                                     <h4 class="modal-title" id="order-price-override-title-{{ (int)$order->id }}"><i class="fa fa-pencil text-aqua"></i> Override order details</h4>
                                                     <p class="text-muted" style="margin:6px 20px 0 0;">Order #{{ $orderNumber }}</p>
                                                 </div>
-                                                <div class="modal-body" style="padding:20px;">
+                                                <div class="modal-body" style="padding:20px; max-height:calc(100vh - 220px); overflow-y:auto;">
                                                     <div class="alert alert-info" style="padding:10px 12px; margin-bottom:18px; white-space:normal; word-wrap:break-word;">
                                                         <div><strong>Current item total:</strong> &#8369;{{ number_format($baseTotal, 2) }}</div>
                                                         <div><strong>Current amount due:</strong> &#8369;{{ number_format(isset($order->total) ? (float)$order->total : 0, 2) }}</div>
-                                                        <div style="margin-top:6px;"><i class="fa fa-info-circle"></i> Change selected item quantities, the total, or order status. The App reads these saved order details.</div>
+                                                        <div style="margin-top:6px;"><i class="fa fa-info-circle"></i> Update customer, fulfillment, payment, delivery details, items, total, and status. Changes are shared with the App.</div>
+                                                    </div>
+                                                    <h5><strong>Customer details</strong></h5>
+                                                    <div class="form-group">
+                                                        <label>Customer name</label>
+                                                        <input class="form-control" name="customer_name" maxlength="255" value="{{ $order->customer_name }}" required>
+                                                    </div>
+                                                    <div class="row">
+                                                        <div class="col-sm-6 form-group">
+                                                            <label>Email</label>
+                                                            <input class="form-control" type="email" name="customer_email" maxlength="255" value="{{ $order->customer_email }}">
+                                                        </div>
+                                                        <div class="col-sm-6 form-group">
+                                                            <label>Phone</label>
+                                                            <input class="form-control" name="customer_phone" maxlength="32" value="{{ $order->customer_phone }}">
+                                                        </div>
+                                                    </div>
+                                                    <h5><strong>Order details</strong></h5>
+                                                    <div class="row">
+                                                        <div class="col-sm-6 form-group">
+                                                            <label>Fulfillment</label>
+                                                            <select class="form-control" name="fulfillment">
+                                                                <option value="pickup" {{ strtolower($order->fulfillment) === 'pickup' ? 'selected' : '' }}>Pickup</option>
+                                                                <option value="delivery" {{ strtolower($order->fulfillment) === 'delivery' ? 'selected' : '' }}>Delivery</option>
+                                                            </select>
+                                                        </div>
+                                                        <div class="col-sm-6 form-group">
+                                                            <label>Payment method</label>
+                                                            <select class="form-control" name="payment_method">
+                                                                <option value="gcash" {{ strtolower($order->payment_method) === 'gcash' ? 'selected' : '' }}>GCash QR</option>
+                                                                <option value="cash" {{ strtolower($order->payment_method) === 'cash' ? 'selected' : '' }}>Cash</option>
+                                                            </select>
+                                                        </div>
+                                                    </div>
+                                                    <div class="form-group">
+                                                        <label>Delivery address</label>
+                                                        <textarea class="form-control" name="delivery_address" rows="2" maxlength="5000">{{ $order->delivery_address }}</textarea>
+                                                    </div>
+                                                    <div class="form-group">
+                                                        <label>Customer note</label>
+                                                        <textarea class="form-control" name="customer_note" rows="2" maxlength="5000">{{ $order->customer_note }}</textarea>
                                                     </div>
                                                     <div class="form-group">
                                                         <label for="order-status-override-{{ (int)$order->id }}">Override order status</label>
                                                         <select id="order-status-override-{{ (int)$order->id }}" class="form-control" name="override_status">
                                                             <option value="">Keep current status</option>
-                                                            <option value="submitted">Pending farm operator confirmation</option>
-                                                            <option value="approved">{{ $isWalkInOrder ? 'Payment proof needed' : 'Awaiting item photo' }}</option>
-                                                            <option value="item_photo_sent">{{ $isCashPickup ? 'Cash due at pickup' : 'Payment required' }}</option>
-                                                            <option value="payment_submitted">Payment submitted</option>
-                                                            <option value="payment_received">Payment received</option>
-                                                            <option value="delivery_fee_requested">Delivery payment required</option>
-                                                            <option value="delivery_payment_submitted">Delivery payment submitted</option>
-                                                            <option value="delivery_payment_received">Delivery payment received</option>
-                                                            <option value="out_for_delivery">{{ $isPickup ? 'Ready for pickup' : 'Out for delivery' }}</option>
-                                                            <option value="delivered">{{ $isPickup ? 'Picked up' : 'Delivered' }}</option>
-                                                            <option value="rejected">Rejected</option>
-                                                            <option value="cancelled">Cancelled</option>
+                                                            <option value="submitted" {{ $order->status === 'submitted' ? 'selected' : '' }}>Pending farm operator confirmation</option>
+                                                            <option value="approved" {{ $order->status === 'approved' ? 'selected' : '' }}>{{ $isWalkInOrder ? 'Payment proof needed' : 'Awaiting item photo' }}</option>
+                                                            <option value="item_photo_sent" {{ $order->status === 'item_photo_sent' ? 'selected' : '' }}>{{ $isCashPickup ? 'Cash due at pickup' : 'Payment required' }}</option>
+                                                            <option value="payment_submitted" {{ $order->status === 'payment_submitted' ? 'selected' : '' }}>Payment submitted</option>
+                                                            <option value="payment_received" {{ $order->status === 'payment_received' ? 'selected' : '' }}>Payment received</option>
+                                                            <option value="delivery_fee_requested" {{ $order->status === 'delivery_fee_requested' ? 'selected' : '' }}>Delivery payment required</option>
+                                                            <option value="delivery_payment_submitted" {{ $order->status === 'delivery_payment_submitted' ? 'selected' : '' }}>Delivery payment submitted</option>
+                                                            <option value="delivery_payment_received" {{ $order->status === 'delivery_payment_received' ? 'selected' : '' }}>Delivery payment received</option>
+                                                            <option value="out_for_delivery" {{ $order->status === 'out_for_delivery' ? 'selected' : '' }}>{{ $isPickup ? 'Ready for pickup' : 'Out for delivery' }}</option>
+                                                            <option value="delivered" {{ $order->status === 'delivered' ? 'selected' : '' }}>{{ $isPickup ? 'Picked up' : 'Delivered' }}</option>
+                                                            <option value="rejected" {{ $order->status === 'rejected' ? 'selected' : '' }}>Rejected</option>
+                                                            <option value="cancelled" {{ $order->status === 'cancelled' ? 'selected' : '' }}>Cancelled</option>
                                                         </select>
                                                         <p class="help-block">Status changes save to Botkeeping immediately and appear in the App without requiring an uploaded photo.</p>
                                                     </div>
@@ -232,7 +286,7 @@
                                                 </div>
                                                 <div class="modal-footer" style="border-top:1px solid #e5e9ef;">
                                                     <button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
-                                                    <button type="submit" class="btn btn-info"><i class="fa fa-save"></i> Save override</button>
+                                                    <button type="submit" class="btn btn-override-brown"><i class="fa fa-save"></i> Save override</button>
                                                 </div>
                                             </form>
                                         </div>

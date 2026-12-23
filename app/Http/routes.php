@@ -45,6 +45,15 @@ Route::options('api/v1/inventory/{id}', function ($id) {
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
 })->where('id', '[0-9]+');
+Route::options('api/v1/inventory/{id}/image', function ($id) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+})->where('id', '[0-9]+');
+Route::post('api/v1/inventory/{id}/image', 'Api\\InventoryApiController@uploadProductImage')
+    ->where('id', '[0-9]+')
+    ->middleware('throttle:20,1');
 Route::put('api/v1/inventory/{id}', 'Api\\InventoryApiController@update')
     ->where('id', '[0-9]+')
     ->middleware('throttle:60,1');

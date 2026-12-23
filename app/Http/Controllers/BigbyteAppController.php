@@ -117,6 +117,14 @@ class BigbyteAppController extends Controller
         $this->authorizeBigbyteAppAccess();
 
         $product = \App\Product::findOrFail($id);
+        $productImage = \App\AllImages::where('keys', 'prod_img')
+            ->where('foreign_id', $id)
+            ->orderBy('id', 'desc')
+            ->get()
+            ->first(function ($key, $image) {
+                return $image->image_name &&
+                    File::exists(public_path('uploads/images/' . $image->image_name));
+            });
         $variantsReady = Schema::hasColumn('products', 'has_variants') &&
             Schema::hasTable('product_variants');
         $variants = $variantsReady
@@ -145,7 +153,7 @@ class BigbyteAppController extends Controller
 
         return view('bigbyte-app.edit-product', compact(
             'product', 'variants', 'variantsReady', 'vendors', 'activeProducts',
-            'recommendationsReady', 'selectedRecommendationIds'
+            'recommendationsReady', 'selectedRecommendationIds', 'productImage'
         ));
     }
 
@@ -173,6 +181,7 @@ class BigbyteAppController extends Controller
             'variants.*._delete' => 'sometimes|boolean',
             'recommended_product_ids' => 'sometimes|array',
             'recommended_product_ids.*' => 'integer|exists:products,id',
+            'product_image' => 'sometimes|image|mimes:jpeg,jpg,png,gif,webp|max:5120',
         ]);
 
         if ($validator->fails()) {
@@ -301,6 +310,21 @@ class BigbyteAppController extends Controller
                 }
             }
         });
+
+        if ($request->hasFile('product_image')) {
+            $image = $request->file('product_image');
+            $extension = strtolower($image->getClientOriginalExtension());
+            $imageName = 'shop_' . (int) $id . '_' . date('YmdHis') . '_' .
+                substr(sha1(uniqid((string) mt_rand(), true)), 0, 10) . '.' . $extension;
+            $image->move(public_path('uploads/images'), $imageName);
+
+            $productImage = new \App\AllImages();
+            $productImage->image_name = $imageName;
+            $productImage->foreign_id = $id;
+            $productImage->keys = 'prod_img';
+            $productImage->date = date('Y-m-d');
+            $productImage->save();
+        }
 
         return redirect('bigbyte-app/shop')->with('success', 'Shop product updated.');
     }
@@ -615,6 +639,7 @@ class BigbyteAppController extends Controller
     {
         $this->authorizeBigbyteAppAccess();
         $photoColumns = [
+            'item' => 'item_photo_url',
             'payment' => 'payment_proof_url',
             'delivery_quote' => 'delivery_quote_url',
             'delivery_payment' => 'delivery_payment_proof_url',
@@ -1470,6 +1495,34 @@ class BigbyteAppController extends Controller
         $itemQuantities = (array) $request->input('item_quantities', []);
         $clearOverride = filter_var($request->input('clear_override', false), FILTER_VALIDATE_BOOLEAN);
         $overrideStatus = trim((string) $request->input('override_status', ''));
+        $detailFields = [
+            'customer_name' => 'required|string|max:255',
+            'customer_email' => 'max:255',
+            'customer_phone' => 'string|max:32',
+            'fulfillment' => 'in:delivery,pickup',
+            'payment_method' => 'in:cash,gcash',
+            'delivery_address' => 'string|max:5000',
+            'customer_note' => 'string|max:5000',
+        ];
+        $email = trim((string) $request->input('customer_email', ''));
+        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return redirect('bigbyte-app/order-history')->with('error', 'Enter a valid customer email address.');
+        }
+        $detailValidator = \Illuminate\Support\Facades\Validator::make($request->all(), $detailFields);
+        if ($detailValidator->fails()) {
+            return redirect('bigbyte-app/order-history')->withErrors($detailValidator)
+                ->withInput()->with('error', 'Check the customer and order detail fields.');
+        }
+        $hasDetailChanges = false;
+        $submittedFields = $request->all();
+        foreach (array_keys($detailFields) as $field) {
+            if (array_key_exists($field, $submittedFields)) $hasDetailChanges = true;
+        }
+        if ($request->input('fulfillment') === 'delivery' &&
+            $request->input('payment_method', 'gcash') === 'cash') {
+            return redirect('bigbyte-app/order-history')
+                ->with('error', 'Delivery orders require GCash payment.');
+        }
         $allowedOverrideStatuses = [
             'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
             'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
@@ -1480,7 +1533,7 @@ class BigbyteAppController extends Controller
                 ->with('error', 'Choose a valid order status.');
         }
         if (($value !== '' && $clearOverride) ||
-            ($value === '' && !$clearOverride && empty($selectedItemIds) && $overrideStatus === '')) {
+            ($value === '' && !$clearOverride && empty($selectedItemIds) && $overrideStatus === '' && !$hasDetailChanges)) {
             return redirect('bigbyte-app/order-history')
                 ->with('error', 'Choose a new status, change an item quantity, enter a new total, or clear the total override.');
         }
@@ -1494,7 +1547,7 @@ class BigbyteAppController extends Controller
         }
 
         try {
-            $result = DB::transaction(function () use ($orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $overrideStatus) {
+            $result = DB::transaction(function () use ($request, $orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $overrideStatus, $detailFields, $hasDetailChanges) {
                 $order = DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)
                     ->lockForUpdate()
@@ -1536,9 +1589,27 @@ class BigbyteAppController extends Controller
                         : null;
                 }
                 $statusChanged = $overrideStatus !== '' && $overrideStatus !== $order->status;
-                $orderUpdates = ['updated_at' => date('Y-m-d H:i:s')];
+                $now = date('Y-m-d H:i:s');
+                $orderUpdates = ['updated_at' => $now];
+                $detailsUpdated = false;
+                foreach (array_keys($detailFields) as $field) {
+                    if (array_key_exists($field, $request->all())) {
+                        $newValue = trim((string) $request->input($field));
+                        if ((string) (isset($order->$field) ? $order->$field : '') !== $newValue) {
+                            $orderUpdates[$field] = $newValue;
+                            $detailsUpdated = true;
+                        }
+                    }
+                }
                 if ($statusChanged) {
                     $orderUpdates['status'] = $overrideStatus;
+                    if ($overrideStatus === 'payment_submitted') $orderUpdates['payment_submitted_at'] = $now;
+                    if ($overrideStatus === 'payment_received') $orderUpdates['payment_received_at'] = $now;
+                    if ($overrideStatus === 'delivery_payment_submitted') $orderUpdates['delivery_payment_submitted_at'] = $now;
+                    if ($overrideStatus === 'delivery_payment_received') $orderUpdates['delivery_payment_received_at'] = $now;
+                    if ($overrideStatus === 'out_for_delivery') $orderUpdates['out_for_delivery_at'] = $now;
+                    if ($overrideStatus === 'delivered') $orderUpdates['delivered_at'] = $now;
+                    if ($overrideStatus === 'cancelled') $orderUpdates['cancelled_at'] = $now;
                 }
                 if ($hasPriceChanges) {
                     $baseTotal = $this->applyOrderItemPriceOverride($orderId, $override);
@@ -1574,6 +1645,7 @@ class BigbyteAppController extends Controller
                     'total' => isset($total) ? $total : (float) $order->total,
                     'overridden' => $override !== null,
                     'quantities_updated' => !empty($selectedItemIds),
+                    'details_updated' => $detailsUpdated,
                     'cleared_override' => $clearOverride,
                     'status_changed' => $statusChanged,
                     'status_requested' => $overrideStatus !== '',
@@ -1607,6 +1679,9 @@ class BigbyteAppController extends Controller
         }
         if ($result['quantities_updated']) {
             $messages[] = 'Selected item quantities updated.';
+        }
+        if ($result['details_updated']) {
+            $messages[] = 'Customer and order details updated.';
         }
         if ($value !== '') {
             $messages[] = 'Order total updated.';

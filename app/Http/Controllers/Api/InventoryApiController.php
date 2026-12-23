@@ -496,6 +496,51 @@ class InventoryApiController extends Controller
         ]);
     }
 
+    public function uploadProductImage(Request $request, $id)
+    {
+        if ($failure = $this->authorizationFailure($request)) {
+            return $failure;
+        }
+
+        $product = Product::find($id);
+        if (!$product) {
+            return $this->json(['message' => 'Product not found.'], 404);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'image' => 'required|image|mimes:jpeg,jpg,png,gif,webp|max:5120',
+        ]);
+        if ($validator->fails()) {
+            return $this->json([
+                'message' => 'Choose a valid JPG, PNG, GIF, or WebP image up to 5 MB.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $directory = public_path('uploads/images');
+        if (!File::isDirectory($directory)) {
+            File::makeDirectory($directory, 0755, true);
+        }
+
+        $upload = $request->file('image');
+        $extension = strtolower($upload->getClientOriginalExtension());
+        $imageName = 'shop_' . (int) $id . '_' . date('YmdHis') . '_' .
+            substr(sha1(uniqid((string) mt_rand(), true)), 0, 10) . '.' . $extension;
+        $upload->move($directory, $imageName);
+
+        $image = new AllImages();
+        $image->image_name = $imageName;
+        $image->foreign_id = $product->id;
+        $image->keys = 'prod_img';
+        $image->date = date('Y-m-d');
+        $image->save();
+
+        return $this->json([
+            'message' => 'Product photo updated.',
+            'image_url' => url('api/v1/product-images/' . $image->id),
+        ], 201);
+    }
+
     public function update(Request $request, $id)
     {
         if ($failure = $this->authorizationFailure($request)) {
@@ -1174,6 +1219,14 @@ class InventoryApiController extends Controller
             'clear_override' => 'sometimes|boolean',
             'item_quantities' => 'sometimes|array',
             'item_quantities.*' => 'required|integer|min:1|max:4294967295',
+            'override_status' => 'sometimes|in:submitted,approved,item_photo_sent,payment_submitted,payment_received,delivery_fee_requested,delivery_payment_submitted,delivery_payment_received,out_for_delivery,delivered,rejected,cancelled',
+            'customer_name' => 'sometimes|required|string|max:255',
+            'customer_email' => 'sometimes|max:255',
+            'customer_phone' => 'sometimes|string|max:32',
+            'fulfillment' => 'sometimes|in:delivery,pickup',
+            'payment_method' => 'sometimes|in:cash,gcash',
+            'delivery_address' => 'sometimes|string|max:5000',
+            'customer_note' => 'sometimes|string|max:5000',
         ]);
         if ($validator->fails()) {
             return $this->json([
@@ -1181,20 +1234,40 @@ class InventoryApiController extends Controller
                 'errors' => $validator->errors(),
             ], 422);
         }
+        $email = trim((string) $request->input('customer_email', ''));
+        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return $this->json(['message' => 'Enter a valid customer email address.'], 422);
+        }
         $clearOverride = filter_var(
             $request->input('clear_override', false),
             FILTER_VALIDATE_BOOLEAN
         );
         $hasTotalOverride = $request->has('override_total');
         $itemQuantities = $request->input('item_quantities', []);
+        $overrideStatus = trim((string) $request->input('override_status', ''));
+        $hasOrderDetailChanges = $request->has('customer_name') || $request->has('customer_email') ||
+            $request->has('customer_phone') || $request->has('fulfillment') ||
+            $request->has('payment_method') || $request->has('delivery_address') ||
+            $request->has('customer_note') || $overrideStatus !== '';
         if (($clearOverride && $hasTotalOverride) ||
-            (!$clearOverride && !$hasTotalOverride && empty($itemQuantities))) {
+            (!$clearOverride && !$hasTotalOverride && empty($itemQuantities) && !$hasOrderDetailChanges)) {
             return $this->json([
-                'message' => 'Change an item quantity, enter an order total, or clear the existing total override.',
+                'message' => 'Change an order detail, item quantity, total, or status before saving.',
             ], 422);
         }
 
         $role = isset($auth['role']) ? $auth['role'] : '';
+        if ($role === 'subscriber' &&
+            ($hasTotalOverride || $clearOverride || !empty($itemQuantities))) {
+            return $this->json([
+                'message' => 'Subscribers can view orders but cannot override prices or item quantities.',
+            ], 403);
+        }
+        if ($hasOrderDetailChanges && !in_array($role, ['admin', 'branch_manager'], true)) {
+            return $this->json([
+                'message' => 'Administrators and branch managers can override the full order details and status.',
+            ], 403);
+        }
         $isLocalDevelopment = !empty($auth['local_dev']);
         $allowedStatuses = ['submitted', 'approved', 'item_photo_sent'];
         try {
@@ -1204,6 +1277,8 @@ class InventoryApiController extends Controller
                 $clearOverride,
                 $hasTotalOverride,
                 $itemQuantities,
+                $overrideStatus,
+                $hasOrderDetailChanges,
                 $role,
                 $isLocalDevelopment,
                 $allowedStatuses
@@ -1221,11 +1296,18 @@ class InventoryApiController extends Controller
                     throw new \RuntimeException('Administrators and branch managers can override walk-in order totals.');
                 }
                 if (in_array($role, ['farm_operator', 'subscriber'], true) && !$isLocalDevelopment) {
-                    if (!in_array($order->status, ['submitted', 'approved', 'item_photo_sent'], true)) {
+                    if ((!empty($itemQuantities) || $hasTotalOverride || $clearOverride) &&
+                        !in_array($order->status, ['submitted', 'approved', 'item_photo_sent'], true)) {
                         throw new \RuntimeException('The farm operator can change the total while the order is pending or ongoing, before payment is submitted.');
                     }
-                } elseif (!in_array($order->status, $allowedStatuses, true)) {
+                } elseif ((!empty($itemQuantities) || $hasTotalOverride || $clearOverride) &&
+                    !in_array($order->status, $allowedStatuses, true)) {
                     throw new \RuntimeException('The order total can no longer be changed after payment begins.');
+                }
+
+                if ($request->input('fulfillment') === 'delivery' &&
+                    $request->input('payment_method', $order->payment_method) === 'cash') {
+                    throw new \RuntimeException('Delivery orders require GCash payment.');
                 }
 
                 if (!empty($itemQuantities)) {
@@ -1265,18 +1347,50 @@ class InventoryApiController extends Controller
                 $baseTotal = $this->applyOrderItemPriceOverride($orderId, $priceOverride);
                 $total = $priceOverride === null ? round($baseTotal, 2) : $priceOverride;
 
-                DB::table('botkeeping_orders')
-                    ->where('firestore_order_id', $orderId)
-                    ->update([
-                        'total' => $total,
-                        'price_override' => $priceOverride,
-                        'updated_at' => date('Y-m-d H:i:s'),
-                    ]);
+                $now = date('Y-m-d H:i:s');
+                $updates = ['updated_at' => $now];
+                if ($hasTotalOverride || $clearOverride || !empty($itemQuantities)) {
+                    $updates['total'] = $total;
+                    $updates['price_override'] = $priceOverride;
+                }
+                foreach ([
+                    'customer_name' => 'customer_name', 'customer_email' => 'customer_email',
+                    'customer_phone' => 'customer_phone', 'fulfillment' => 'fulfillment',
+                    'payment_method' => 'payment_method', 'delivery_address' => 'delivery_address',
+                    'customer_note' => 'customer_note',
+                ] as $input => $column) {
+                    if (array_key_exists($input, $request->all())) {
+                        $updates[$column] = $request->input($input);
+                    }
+                }
+                if ($overrideStatus !== '' && $overrideStatus !== $order->status) {
+                    $updates['status'] = $overrideStatus;
+                    if ($overrideStatus === 'payment_submitted') $updates['payment_submitted_at'] = $now;
+                    if ($overrideStatus === 'payment_received') $updates['payment_received_at'] = $now;
+                    if ($overrideStatus === 'delivery_payment_submitted') $updates['delivery_payment_submitted_at'] = $now;
+                    if ($overrideStatus === 'delivery_payment_received') $updates['delivery_payment_received_at'] = $now;
+                    if ($overrideStatus === 'out_for_delivery') $updates['out_for_delivery_at'] = $now;
+                    if ($overrideStatus === 'delivered') $updates['delivered_at'] = $now;
+                    if ($overrideStatus === 'cancelled') $updates['cancelled_at'] = $now;
+                    if (in_array($overrideStatus, ['cancelled', 'rejected', 'submitted'], true)) {
+                        (new \App\Services\OrderInventoryReservationService())->release($orderId);
+                    } elseif (in_array($overrideStatus, [
+                        'approved', 'item_photo_sent', 'payment_submitted', 'payment_received',
+                        'delivery_fee_requested', 'delivery_payment_submitted',
+                        'delivery_payment_received', 'out_for_delivery', 'delivered',
+                    ], true)) {
+                        $reservationService = new \App\Services\OrderInventoryReservationService();
+                        $reservationService->reserve($orderId);
+                        if ($overrideStatus === 'delivered') $reservationService->finalize($orderId);
+                    }
+                }
+                DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update($updates);
 
                 return [
                     'base_total' => round($baseTotal, 2),
                     'total' => $total,
                     'price_override' => $priceOverride,
+                    'status' => $overrideStatus !== '' ? $overrideStatus : $order->status,
                 ];
             });
         } catch (\RuntimeException $error) {

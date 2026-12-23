@@ -22,6 +22,7 @@
         }
         .bigbyte-shop-image { flex: 0 0 210px; height: 210px; display: flex; align-items: center; justify-content: center; background: #e8eef3; overflow: hidden; }
         .bigbyte-shop-image img { width: 100%; height: 100%; object-fit: cover; }
+        .bigbyte-shop-image img.bigbyte-shop-no-image { object-fit: contain; padding: 10px; }
         .bigbyte-shop-placeholder { color: #718096; text-align: center; }
         .bigbyte-shop-placeholder i { display: block; font-size: 38px; margin-bottom: 6px; }
         .bigbyte-shop-card .box-body { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: column; }
@@ -88,12 +89,11 @@
                     <div class="box box-default bigbyte-shop-card">
                         <div class="bigbyte-shop-image">
                             @if($productImage && $productImage->image_name)
-                                <img src="{{ url('api/v1/product-images/' . $productImage->id) }}" alt="{{ $product->name }}">
+                                <img src="{{ url('api/v1/product-images/' . $productImage->id) }}"
+                                     alt="{{ $product->name }}"
+                                     onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.classList.add('bigbyte-shop-no-image');this.alt='No image uploaded';">
                             @else
-                                <div class="bigbyte-shop-placeholder">
-                                    <i class="fa fa-picture-o"></i>
-                                    No photo
-                                </div>
+                                <img class="bigbyte-shop-no-image" src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded">
                             @endif
                         </div>
                         <div class="box-body">
