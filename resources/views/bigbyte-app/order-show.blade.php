@@ -79,7 +79,7 @@
                         'approved' => isset($order->order_source) && $order->order_source === 'walk_in'
                             ? 'Payment proof needed'
                             : 'Awaiting item photo',
-                        'item_photo_sent' => $isCashPickup ? 'Cash due at pickup' : 'Payment needed',
+                        'item_photo_sent' => $isCashPickup ? 'Cash due at pickup' : 'Payment required',
                         'payment_submitted' => 'Payment submitted · awaiting confirmation',
                         'payment_received' => 'Payment received',
                         'delivery_fee_requested' => 'Delivery fee sent · payment needed',
@@ -150,6 +150,11 @@
                              alt="Payment proof"
                              style="display: block; max-width: 100%; max-height: 420px; margin: 0 auto; object-fit: contain;">
                     </div>
+                    @if(!empty($canOverrideOrderPrices) && $status === 'payment_submitted')
+                            <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#confirm-customer-payment-{{ (int) $order->order_number }}">
+                                <i class="fa fa-check"></i> Confirm customer payment
+                            </button>
+                    @endif
                 @endif
                 @if(!empty($order->delivery_quote_url))
                     <h4>Maxim delivery fee screenshot</h4>
@@ -166,6 +171,11 @@
                              alt="Customer delivery payment proof"
                              style="display: block; max-width: 100%; max-height: 420px; margin: 0 auto; object-fit: contain;">
                     </div>
+                    @if(!empty($canOverrideOrderPrices) && $status === 'delivery_payment_submitted')
+                            <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#confirm-maxim-payment-{{ (int) $order->order_number }}">
+                                <i class="fa fa-check"></i> Confirm Maxim delivery payment
+                            </button>
+                    @endif
                 @endif
 
                 <h4>Items</h4>
@@ -193,6 +203,54 @@
                         </tbody>
                     </table>
                 </div>
+
+                @if(!empty($canOverrideOrderPrices) && $status === 'payment_submitted')
+                    <div class="modal fade" id="confirm-customer-payment-{{ (int) $order->order_number }}" tabindex="-1" role="dialog" aria-labelledby="confirm-customer-payment-title-{{ (int) $order->order_number }}" aria-hidden="true">
+                        <div class="modal-dialog" role="document">
+                            <div class="modal-content" style="border: 0; border-radius: 8px; overflow: hidden;">
+                                <div class="modal-header" style="background: #3c8dbc; color: #fff; border-bottom: 0;">
+                                    <button type="button" class="close" data-dismiss="modal" aria-label="Close" style="color: #fff; opacity: .9;"><span aria-hidden="true">&times;</span></button>
+                                    <h4 class="modal-title" id="confirm-customer-payment-title-{{ (int) $order->order_number }}"><i class="fa fa-check-circle"></i> Confirm customer payment</h4>
+                                </div>
+                                {!! Form::open(['url' => 'bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override', 'method' => 'POST']) !!}
+                                    {!! Form::hidden('override_status', 'payment_received') !!}
+                                    <div class="modal-body">
+                                        <p>Confirm that the payment proof for order #{{ (int) $order->order_number }} is valid.</p>
+                                        <p class="text-muted" style="margin-bottom: 0;">The order will move to the next payment and fulfillment step.</p>
+                                    </div>
+                                    <div class="modal-footer" style="background: #f7f9fb;">
+                                        <button type="button" class="btn btn-default" data-dismiss="modal">Review proof</button>
+                                        <button type="submit" class="btn btn-primary"><i class="fa fa-check"></i> Confirm payment</button>
+                                    </div>
+                                {!! Form::close() !!}
+                            </div>
+                        </div>
+                    </div>
+                @endif
+
+                @if(!empty($canOverrideOrderPrices) && $status === 'delivery_payment_submitted')
+                    <div class="modal fade" id="confirm-maxim-payment-{{ (int) $order->order_number }}" tabindex="-1" role="dialog" aria-labelledby="confirm-maxim-payment-title-{{ (int) $order->order_number }}" aria-hidden="true">
+                        <div class="modal-dialog" role="document">
+                            <div class="modal-content" style="border: 0; border-radius: 8px; overflow: hidden;">
+                                <div class="modal-header" style="background: #3c8dbc; color: #fff; border-bottom: 0;">
+                                    <button type="button" class="close" data-dismiss="modal" aria-label="Close" style="color: #fff; opacity: .9;"><span aria-hidden="true">&times;</span></button>
+                                    <h4 class="modal-title" id="confirm-maxim-payment-title-{{ (int) $order->order_number }}"><i class="fa fa-truck"></i> Confirm Maxim payment</h4>
+                                </div>
+                                {!! Form::open(['url' => 'bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override', 'method' => 'POST']) !!}
+                                    {!! Form::hidden('override_status', 'delivery_payment_received') !!}
+                                    <div class="modal-body">
+                                        <p>Confirm that the Maxim delivery payment proof for order #{{ (int) $order->order_number }} is valid.</p>
+                                        <p class="text-muted" style="margin-bottom: 0;">The order will be ready for the next delivery step.</p>
+                                    </div>
+                                    <div class="modal-footer" style="background: #f7f9fb;">
+                                        <button type="button" class="btn btn-default" data-dismiss="modal">Review proof</button>
+                                        <button type="submit" class="btn btn-primary"><i class="fa fa-check"></i> Confirm Maxim payment</button>
+                                    </div>
+                                {!! Form::close() !!}
+                            </div>
+                        </div>
+                    </div>
+                @endif
 
                 @if(in_array($status, ['submitted', 'approved', 'item_photo_sent', 'payment_submitted', 'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted', 'delivery_payment_received', 'out_for_delivery'], true))
                     @include('bigbyte-app._cancel-order-modal', ['order' => $order, 'orderNumber' => $order->order_number])

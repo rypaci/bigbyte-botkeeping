@@ -24,10 +24,11 @@ class InventoryController extends Controller
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks ps where prod.id = ps.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as reserved_qty";
         
         $invData  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
         ->orderBy('prod.sr_priority', 'ASC')
@@ -35,7 +36,7 @@ class InventoryController extends Controller
 
         $overAlltotal  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
         ->orderBy('prod.sr_priority', 'ASC')
@@ -152,6 +153,7 @@ class InventoryController extends Controller
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks ps where prod.id = ps.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as reserved_qty";
 
         $total_cost_price = 0;
         $total_selling_price = 0;
@@ -161,14 +163,14 @@ class InventoryController extends Controller
         if(!empty($search_products)){
             
             $invData  = Product::from('products as prod')
-            ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+            ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
             ->where('prod.name', 'LIKE', "%$search_products%")
             ->where('prod.inventory_status', '=', "Active")
             ->orderBy('prod.name', 'ASC')
             ->paginate(10);
 
             $overAlltotal  = Product::from('products as prod')
-            ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+            ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
             ->where('prod.name', 'LIKE', "%$search_products%")
             ->where('prod.inventory_status', '=', "Active")
             ->orderBy('prod.name', 'ASC')
@@ -244,15 +246,16 @@ class InventoryController extends Controller
 
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks ps where prod.id = ps.product_id AND ps.date BETWEEN '$startDate' AND '$endDate') + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id AND DATE(od.created_at) BETWEEN '$startDate' AND '$endDate') as sold_qty";
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as reserved_qty";
 
         $invData  = Product::from('products as prod')
-        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', "Active")
         ->orderBy('prod.name', 'ASC')
         ->paginate(10);
 
         $overAlltotal  = Product::from('products as prod')
-        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', "Active")
         ->orderBy('prod.name', 'ASC')
         ->get();

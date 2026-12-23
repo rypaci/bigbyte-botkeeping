@@ -21,9 +21,10 @@
                     $baseTotal = 0;
                     if (isset($itemsByOrder[$order->firestore_order_id])) {
                         foreach ($itemsByOrder[$order->firestore_order_id] as $orderItem) {
-                            $baseTotal += isset($orderItem->base_line_total) && $orderItem->base_line_total !== null
-                                ? (float) $orderItem->base_line_total
-                                : (float) $orderItem->line_total;
+                            $baseUnitPrice = isset($orderItem->base_unit_price) && $orderItem->base_unit_price !== null
+                                ? (float) $orderItem->base_unit_price
+                                : (float) $orderItem->unit_price;
+                            $baseTotal += (int) $orderItem->quantity * $baseUnitPrice;
                         }
                     }
                     $fulfillment = isset($order->fulfillment)
@@ -70,7 +71,7 @@
                         'approved' => isset($order->order_source) && $order->order_source === 'walk_in'
                             ? 'Payment proof needed'
                             : 'Awaiting item photo',
-                        'item_photo_sent' => $isCashPickup ? 'Cash due at pickup' : 'Payment needed',
+                        'item_photo_sent' => $isCashPickup ? 'Cash due at pickup' : 'Payment required',
                         'payment_submitted' => 'Payment submitted · awaiting confirmation',
                         'payment_received' => 'Payment received',
                         'delivery_fee_requested' => 'Delivery fee sent · payment needed',
@@ -81,6 +82,17 @@
                         'rejected' => 'Rejected',
                         'cancelled' => 'Cancelled',
                     ];
+                    $isWalkInOrder = isset($order->order_source) && $order->order_source === 'walk_in';
+                    $customerTypeLabels = [
+                        'walk_in' => 'Walk-in',
+                        'fb' => 'Fb',
+                        'text' => 'Text',
+                        'call' => 'Call',
+                    ];
+                    $customerType = isset($order->customer_type) ? $order->customer_type : 'walk_in';
+                    $customerTypeLabel = $isWalkInOrder
+                        ? (isset($customerTypeLabels[$customerType]) ? $customerTypeLabels[$customerType] : 'Walk-in')
+                        : 'App order';
                     $statusClass = in_array($status, ['delivered', 'payment_received', 'delivery_payment_received'], true)
                         ? 'success'
                         : (in_array($status, ['rejected', 'cancelled'], true)
@@ -108,8 +120,8 @@
                     </td>
                     <td>
                         <strong>{{ $customerName }}</strong><br>
-                        <span class="label label-{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'info' : 'default' }}">
-                            {{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in' : 'App order' }}
+                        <span class="label label-{{ $isWalkInOrder ? 'info' : 'default' }}">
+                            {{ $customerTypeLabel }}
                         </span><br>
                         <small class="text-muted">
                             {{ $customerEmail }}<br>
@@ -150,32 +162,72 @@
                     </td>
                     <td style="white-space: nowrap; min-width: 160px; padding-left: 18px; border-left: 1px solid #e5e5e5;">
                         <div role="group" aria-label="Order actions" style="display: inline-flex; align-items: center; gap: 4px;">
-                            @if(isset($showOverride) && $showOverride && in_array($status, ['submitted', 'approved', 'item_photo_sent'], true))
-                                <button type="button" class="btn btn-info btn-xs" data-toggle="modal" data-target="#order-price-override-{{ (int)$order->id }}" title="Override order total">
+                            @if(isset($showOverride) && $showOverride)
+                                <button type="button" class="btn btn-info btn-xs" data-toggle="modal" data-target="#order-price-override-{{ (int)$order->id }}" title="Override order details">
                                     <i class="fa fa-pencil"></i> Override
                                 </button>
                                 <div class="modal fade" id="order-price-override-{{ (int)$order->id }}" tabindex="-1" role="dialog" aria-labelledby="order-price-override-title-{{ (int)$order->id }}">
-                                    <div class="modal-dialog" role="document">
+                                    <div class="modal-dialog" role="document" style="white-space: normal;">
                                         <div class="modal-content">
                                             <form method="POST" action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/price-override') }}">
                                                 {{ csrf_field() }}
                                                 <div class="modal-header" style="border-bottom:1px solid #e5e9ef;">
                                                     <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
-                                                    <h4 class="modal-title" id="order-price-override-title-{{ (int)$order->id }}"><i class="fa fa-pencil text-aqua"></i> Override order total</h4>
+                                                    <h4 class="modal-title" id="order-price-override-title-{{ (int)$order->id }}"><i class="fa fa-pencil text-aqua"></i> Override order details</h4>
                                                     <p class="text-muted" style="margin:6px 20px 0 0;">Order #{{ $orderNumber }}</p>
                                                 </div>
                                                 <div class="modal-body" style="padding:20px;">
-                                                    <div class="alert alert-info" style="padding:10px 12px; margin-bottom:18px;">
-                                                        <div><strong>Item total:</strong> &#8369;{{ number_format($baseTotal, 2) }}</div>
+                                                    <div class="alert alert-info" style="padding:10px 12px; margin-bottom:18px; white-space:normal; word-wrap:break-word;">
+                                                        <div><strong>Current item total:</strong> &#8369;{{ number_format($baseTotal, 2) }}</div>
                                                         <div><strong>Current amount due:</strong> &#8369;{{ number_format(isset($order->total) ? (float)$order->total : 0, 2) }}</div>
-                                                        <div style="margin-top:6px;"><i class="fa fa-info-circle"></i> Leave the override blank to restore the item total.</div>
+                                                        <div style="margin-top:6px;"><i class="fa fa-info-circle"></i> Change selected item quantities, the total, or order status. The App reads these saved order details.</div>
                                                     </div>
-                                                    <div class="form-group" style="margin-bottom:0;">
+                                                    <div class="form-group">
+                                                        <label for="order-status-override-{{ (int)$order->id }}">Override order status</label>
+                                                        <select id="order-status-override-{{ (int)$order->id }}" class="form-control" name="override_status">
+                                                            <option value="">Keep current status</option>
+                                                            <option value="submitted">Pending farm operator confirmation</option>
+                                                            <option value="approved">{{ $isWalkInOrder ? 'Payment proof needed' : 'Awaiting item photo' }}</option>
+                                                            <option value="item_photo_sent">{{ $isCashPickup ? 'Cash due at pickup' : 'Payment required' }}</option>
+                                                            <option value="payment_submitted">Payment submitted</option>
+                                                            <option value="payment_received">Payment received</option>
+                                                            <option value="delivery_fee_requested">Delivery payment required</option>
+                                                            <option value="delivery_payment_submitted">Delivery payment submitted</option>
+                                                            <option value="delivery_payment_received">Delivery payment received</option>
+                                                            <option value="out_for_delivery">{{ $isPickup ? 'Ready for pickup' : 'Out for delivery' }}</option>
+                                                            <option value="delivered">{{ $isPickup ? 'Picked up' : 'Delivered' }}</option>
+                                                            <option value="rejected">Rejected</option>
+                                                            <option value="cancelled">Cancelled</option>
+                                                        </select>
+                                                        <p class="help-block">Status changes save to Botkeeping immediately and appear in the App without requiring an uploaded photo.</p>
+                                                    </div>
+                                                    <h5><strong>Item quantities</strong></h5>
+                                                    @if(isset($itemsByOrder[$order->firestore_order_id]))
+                                                        @foreach($itemsByOrder[$order->firestore_order_id] as $orderItem)
+                                                            <div class="row" style="padding:8px 0; border-bottom:1px solid #f0f2f5;">
+                                                                <div class="col-sm-7" style="padding-top:7px;">
+                                                                    <label style="font-weight:normal; margin:0;">
+                                                                        <input type="checkbox" name="selected_item_ids[]" value="{{ (int)$orderItem->id }}">
+                                                                        {{ $orderItem->product_name }}
+                                                                    </label>
+                                                                    <small class="text-muted">Current: {{ (int)$orderItem->quantity }}</small>
+                                                                </div>
+                                                                <div class="col-sm-5">
+                                                                    <input class="form-control input-sm" type="number" name="item_quantities[{{ (int)$orderItem->id }}]" min="1" step="1" value="{{ (int)$orderItem->quantity }}" aria-label="New quantity for {{ $orderItem->product_name }}">
+                                                                </div>
+                                                            </div>
+                                                        @endforeach
+                                                    @endif
+                                                    <div class="form-group" style="margin-top:18px;">
                                                         <label for="order-price-override-value-{{ (int)$order->id }}">Override total</label>
                                                         <div class="input-group">
                                                             <span class="input-group-addon">&#8369;</span>
-                                                            <input id="order-price-override-value-{{ (int)$order->id }}" class="form-control" type="number" name="override_total" min="0" max="9999999999.99" step="0.01" value="{{ isset($order->price_override) && $order->price_override !== null ? number_format((float)$order->price_override, 2, '.', '') : '' }}" placeholder="Enter override total">
+                                                            <input id="order-price-override-value-{{ (int)$order->id }}" class="form-control" type="number" name="override_total" min="0" max="9999999999.99" step="0.01" placeholder="Leave blank to keep current total">
                                                         </div>
+                                                        @if(isset($order->price_override) && $order->price_override !== null)
+                                                            <p class="help-block">Current total override: &#8369;{{ number_format((float)$order->price_override, 2) }}</p>
+                                                            <label style="font-weight:normal;"><input type="checkbox" name="clear_override" value="1"> Clear current total override</label>
+                                                        @endif
                                                     </div>
                                                 </div>
                                                 <div class="modal-footer" style="border-top:1px solid #e5e9ef;">

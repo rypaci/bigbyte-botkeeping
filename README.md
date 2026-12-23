@@ -387,6 +387,15 @@ user profile in Firestore. `FIREBASE_PROJECT_ID` defaults to this app's
 Firebase project. The backend uses the app's public Firebase Web API key by default;
 set `FIREBASE_WEB_API_KEY` in the server environment only if that key is changed.
 
+Order admins can change the quantity of selected order lines from the web Orders page or
+the Smart Water Monitoring App's order override dialog. The Botkeeping SQL order item is
+the source of truth, so the App refreshes the changed quantity from the API. This requires
+migration `2026_12_23_100000_add_base_quantity_to_botkeeping_order_items`; deploy the code,
+then inspect and apply that migration through the separate **Migrate** workflow before
+using quantity overrides. Farm-operator sales also save the selected customer type
+(`walk_in`, `fb`, `text`, or `call`) using migration
+`2026_12_23_110000_add_customer_type_to_botkeeping_orders`.
+
 ### Why the workflow checks that it actually ran
 
 `appleboy/ssh-action` reports **success** when a host refuses a shell: the remote prints

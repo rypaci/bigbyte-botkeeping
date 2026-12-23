@@ -176,10 +176,10 @@ Route::options('api/v1/orders/{orderId}/photo/{fileName}', function ($orderId, $
         ->header('Access-Control-Allow-Origin', '*')
         ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
         ->header('Access-Control-Allow-Methods', 'GET, OPTIONS');
-})->where('orderId', '[A-Za-z0-9_-]{1,64}')->where('fileName', '(item|payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}')->where('fileName', '(item|payment|delivery_quote|delivery_payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}');
 Route::get('api/v1/orders/{orderId}/photo/{fileName}', 'Api\\InventoryApiController@showOrderPhoto')
     ->where('orderId', '[A-Za-z0-9_-]{1,64}')
-    ->where('fileName', '(item|payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}')
+    ->where('fileName', '(item|payment|delivery_quote|delivery_payment)_[a-f0-9]{24}\\.[a-z0-9]{1,10}')
     ->middleware('throttle:60,1');
 
 Route::group(['middlewareGroups'=>['web', 'auth']], function() {
@@ -327,7 +327,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::get('bigbyte-app/order-history/{orderId}/photo/{kind}', 'BigbyteAppController@orderPhoto')
-        ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'delivery_quote|delivery_payment']);
+        ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'payment|delivery_quote|delivery_payment']);
     Route::post('bigbyte-app/order-history/{orderId}/price-override', 'BigbyteAppController@overrideOrderPrice')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::post('bigbyte-app/order-history/{orderId}/cancel', 'BigbyteAppController@cancelOrder')

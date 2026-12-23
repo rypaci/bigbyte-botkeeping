@@ -18,21 +18,27 @@
         <div class="col-lg-12 margin-tb">
             <div class="pull-left">
                 <h1>Point of sales report</h1>
+                <p>Includes POS sales and completed App orders. App orders appear when their status is Delivered.</p>
             </div>
         </div>
         <div style="clear: both; margin-bottom: 20px;"></div>
         <div class="col-lg-4 payroll-details">
             <h4>View POS by Customer's Name</h4>
             {!! Form::open(array('url' => 'point-of-sale/reports','method'=>'GET')) !!}
-            <input type="text" name="search_cust_name" class="search-emp-name form-control" placeholder="Search Customer Name"/>
+            <input type="text" name="search_cust_name" class="search-emp-name form-control" placeholder="Search Customer Name" value="{{ $search_cust_name }}"/>
+            <input type="hidden" name="date_from" value="{{ $start }}"/>
+            <input type="hidden" name="date_to" value="{{ $end }}"/>
+            <input type="hidden" name="viewstatus" value="{{ $viewstatus }}"/>
             <button type="submit" class="btn btn-primary">Search</button>
             {!! Form::close() !!}
         </div>
         <div class="col-lg-4 payroll-details">
             <h4>View POS by Date Range</h4>
             {!! Form::open(array('url' => 'point-of-sale/reports','method'=>'GET')) !!}
-            <input type="text" name="date_from" class="date-search form-control datepicker" placeholder="Date From:" autocomplete="off"/>
-            <input type="text" name="date_to" class="date-search form-control datepicker" placeholder="Date To:" autocomplete="off"/>
+            <input type="text" name="date_from" class="date-search form-control datepicker" placeholder="Date From:" autocomplete="off" value="{{ $start }}"/>
+            <input type="text" name="date_to" class="date-search form-control datepicker" placeholder="Date To:" autocomplete="off" value="{{ $end }}"/>
+            <input type="hidden" name="search_cust_name" value="{{ $search_cust_name }}"/>
+            <input type="hidden" name="viewstatus" value="{{ $viewstatus }}"/>
             <button type="submit" class="btn btn-primary">Search</button>
             {!! Form::close() !!}
         </div>
@@ -40,12 +46,14 @@
                 <h4>View POS by All/Paid/Unpaid</h4>
             {!! Form::open(array('url' => 'point-of-sale/reports','method'=>'GET')) !!}
             <select class="form-control view-all-paid-unpaid" name="viewstatus">
-                <option value="" selected>Select</option>
-                <option value="">All</option>
-                <option value="Paid">Paid</option>
-                <option value="Balanced">Balanced</option>
-                <option value="Unpaid">Unpaid</option>
+                <option value="" {{ $viewstatus === '' ? 'selected' : '' }}>All</option>
+                <option value="Paid" {{ $viewstatus === 'Paid' ? 'selected' : '' }}>Paid</option>
+                <option value="Balanced" {{ $viewstatus === 'Balanced' ? 'selected' : '' }}>Balanced</option>
+                <option value="Unpaid" {{ $viewstatus === 'Unpaid' ? 'selected' : '' }}>Unpaid</option>
             </select>
+            <input type="hidden" name="search_cust_name" value="{{ $search_cust_name }}"/>
+            <input type="hidden" name="date_from" value="{{ $start }}"/>
+            <input type="hidden" name="date_to" value="{{ $end }}"/>
             <button type="submit" class="btn btn-primary">View</button>
             {!! Form::close() !!}
         </div>
@@ -69,6 +77,7 @@
                 <tr>
                     <th align="center">List No.</th>
                     <th align="center">Ref. No.</th>
+                    <th align="center">Source</th>
                     <th align="center">Customer Name</th>
                     <th align="center">Amount Due</th>
                     <th align="center">Date</th>
@@ -80,72 +89,74 @@
             {{--*/
                 $total_amount = 0;
                 $total_balance = 0;
-                $status = '';
-
-                $overall_amount_due = 0;
-                $overall_balanced = 0;
-
+                $has_payable_pos = false;
+                $x = ($pos_reports->currentPage() - 1) * $pos_reports->perPage();
             /*--}}
-
-            @foreach ($pos_reports_no_pagination as $key => $val)
-             {{--*/
-                $overall_amount_due = $overall_amount_due + $val->amount_due;
-                $overall_balanced = $overall_balanced + $val->amt_balance;
-
-            /*--}}
-            @endforeach
 
             {!! Form::open(array('url' => 'point-of-sale/reports/bulk-pay','method'=>'GET')) !!}
-            {{-- */$x=0;/* --}}
             @foreach ($pos_reports as $key => $value)
 
             {{--*/
                 $total_amount = $total_amount + $value->amount_due;
-                $total_balance = $total_balance + $value->amt_balance;
-                $status = $value->status;
+                $total_balance = $total_balance + $value->balance;
             /*--}}
             {{-- */$x++;/* --}}
+            @if($value->source === 'POS' && in_array($value->status_label, ['Balanced', 'Unpaid'], true))
+                {{--*/ $has_payable_pos = true; /*--}}
+            @endif
             <tr>
             <td>{{ $x }}</td>
-                <td>{{ $value->id }}</td>
-                <td>{{ $value->first_name }} {{ $value->middle_name }} {{ $value->last_name }}{{ $value->company_name }}</td>
+                <td>{{ $value->reference_number }}</td>
+                <td><span class="label {{ $value->source === 'App' ? 'label-info' : 'label-default' }}">{{ $value->source }}</span></td>
+                <td>{{ $value->customer_name }}</td>
                 <td align="right">{{ number_format($value->amount_due, 2) }}</td>
-                <td>{{ $value->sales_date }}</td>
-                <td align="center">{{ $value->status }}</td>
-                <td align="right">{{ number_format($value->amt_balance, 2) }}</td>
-                @if($status == 'Balanced' || $status == 'Unpaid')
+                <td>{{ $value->transaction_date }}</td>
+                <td align="center">{{ $value->status_label }}</td>
+                <td align="right">{{ number_format($value->balance, 2) }}</td>
+                @if($value->source === 'POS' && in_array($value->status_label, ['Balanced', 'Unpaid'], true))
                 <td align="center" class="btn-pay">
-                    <a class="btn btn-success btn-xs" href="{{ url('point-of-sale/pay-pos', $value->id) }}" onclick = 'return confirm("Are you sure to mark this record as paid?")'>Pay</a>
-                    <input type="checkbox" name="pay[]" class="form-check-input" value="{{ $value->id }}">
+                    <a class="btn btn-success btn-xs" href="{{ url('point-of-sale/pay-pos', $value->pos_id) }}" onclick = 'return confirm("Are you sure to mark this record as paid?")'>Pay</a>
+                    <input type="checkbox" name="pay[]" class="form-check-input" value="{{ $value->pos_id }}">
                 </td>
                 @else
                 <td align="center" class="btn-pay">-</td>
                 @endif
                 <td align="center">
-                    <a href="{{ url('point-of-sale/' . $value->id) }}" class="btn btn-primary btn-xs" title="View Details"><i class="fa fa-eye"></i></a>
-                    <a href="{{ url('point-of-sale/' . $value->id . '/edit') }}" class="btn btn-warning btn-xs" title="Edit"><i class="fa fa-pencil"></i></a>
-                    <a class="btn btn-danger btn-xs" href="{{ url('point-of-sale/delete-pos', $value->id) }}" onclick = 'return confirm("Are you sure to delete this record?")'><i class="fa fa-trash"></i></a>
+                    @if($value->source === 'App')
+                        <a href="{{ url('bigbyte-app/order-history/' . rawurlencode($value->app_order_id)) }}" class="btn btn-primary btn-xs" title="View App order"><i class="fa fa-eye"></i> View App order</a>
+                    @else
+                        <a href="{{ url('point-of-sale/' . $value->pos_id) }}" class="btn btn-primary btn-xs" title="View Details"><i class="fa fa-eye"></i></a>
+                        <a href="{{ url('point-of-sale/' . $value->pos_id . '/edit') }}" class="btn btn-warning btn-xs" title="Edit"><i class="fa fa-pencil"></i></a>
+                        <a class="btn btn-danger btn-xs" href="{{ url('point-of-sale/delete-pos', $value->pos_id) }}" onclick = 'return confirm("Are you sure to delete this record?")'><i class="fa fa-trash"></i></a>
+                    @endif
                 </td>
             </tr>
             @endforeach
             <tr>
-                <td colspan="3" align = "center"><strong>Total</strong></td>
+                <td colspan="4" align = "center"><strong>Page Total</strong></td>
                 <td align="right"><strong>{{ number_format($total_amount, 2) }}</strong></td>
                 <td align="right"></td>
                 <td align="right"></td>
                 <td align="right"><strong>{{ number_format($total_balance, 2) }}</strong></td>
                 <td align="right">
-                    <button class="btn btn-success form-contro" onclick = 'return confirm("Are you sure to mark this records as paid?")'>Quick Pay</button>
+                    @if($has_payable_pos)
+                        <button class="btn btn-success form-contro" onclick = 'return confirm("Are you sure to mark this records as paid?")'>Quick Pay</button>
+                    @else
+                        -
+                    @endif
                 </td>
+                <td></td>
             </tr>
             {!! Form::close() !!}
             
             <tr class="overall-total">
-                <td colspan="3" align = "center"><strong>Overall Total</strong></td>
+                <td colspan="4" align = "center"><strong>Overall Total</strong></td>
                 <td align="right"><strong>{{ number_format($overall_amount_due, 2) }}</strong></td>
                 <td align="right"></td>
                 <td align="right"></td>
                 <td align="right"><strong>{{ number_format($overall_balanced, 2) }}</strong></td>
+                <td></td>
+                <td></td>
             </tr>
             </table>
         </div>

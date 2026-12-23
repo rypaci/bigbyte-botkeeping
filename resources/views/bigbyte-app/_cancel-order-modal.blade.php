@@ -12,7 +12,7 @@
 </button>
 
 <div class="modal fade" id="{{ $cancelModalId }}" tabindex="-1" role="dialog" aria-labelledby="{{ $cancelModalId }}-title">
-    <div class="modal-dialog" role="document">
+    <div class="modal-dialog" role="document" style="white-space: normal;">
         <div class="modal-content">
             <form method="POST" action="{{ url('bigbyte-app/order-history/' . rawurlencode($order->firestore_order_id) . '/cancel') }}">
                 {{ csrf_field() }}
@@ -21,8 +21,8 @@
                     <h4 class="modal-title" id="{{ $cancelModalId }}-title"><i class="fa fa-times text-red"></i> Cancel order #{{ $orderNumber }}?</h4>
                 </div>
                 <div class="modal-body" style="padding:20px;">
-                    <div class="alert alert-warning" style="padding:10px 12px;">
-                        <i class="fa fa-info-circle"></i> The order will be marked as cancelled. Add a reason so the cancellation is recorded with the order.
+                    <div class="alert alert-warning" style="padding:10px 12px; white-space:normal; word-wrap:break-word;">
+                        <i class="fa fa-info-circle"></i> <span>The order will be marked as cancelled. Add a reason so the cancellation is recorded with the order.</span>
                     </div>
                     <div class="form-group" style="margin-bottom:0;">
                         <label for="{{ $cancelModalId }}-reason">Cancellation reason <span class="text-red">*</span></label>

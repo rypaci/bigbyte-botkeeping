@@ -14,10 +14,12 @@ use App\POS_soldstock;
 use App\POSInventory;
 
 use Carbon\Carbon;
+use Illuminate\Pagination\LengthAwarePaginator;
 
 use DateTime;
 use DB;
 use Cookie;
+use Schema;
 
 class POSController extends Controller
 {
@@ -284,29 +286,26 @@ class POSController extends Controller
             $customer_id = $request->customer_id;
         }
 
-        $pos_sales = new POS_sales();
-        $pos_sales->customer_id = $customer_id;
-        $pos_sales->amount_due = $request->amount_due;
-        $pos_sales->amt_balance = $request->amt_balance;
-        $pos_sales->sales_date = $request->date;
-        $pos_sales->status = $request->status;
-        $pos_sales->emp_id = 'a-'.$emp_id;
-        $pos_sales->comp_name = $comp_name;
-        $pos_sales->save();
-
-        $pos_sales = POS_sales::latest()->first();
-        $sales_id = $pos_sales->id;
-
-        foreach($request->products as $product) {
-
-            $product['sales_id'] = $sales_id;
-            $product['product_id'] = $product['product_id'];
-            $product['qty'] = $product['qty'];
-            $product['price'] = $product['price'];
-            $product['amount'] = $product['amount'];
-            $product['date'] = $request->date;
-
-            POS_soldstock::create($product);
+        try {
+            DB::transaction(function () use ($request, $customer_id, $emp_id, $comp_name) {
+                $this->assertAvailableStock($request->products);
+                $pos_sales = new POS_sales();
+                $pos_sales->customer_id = $customer_id;
+                $pos_sales->amount_due = $request->amount_due;
+                $pos_sales->amt_balance = $request->amt_balance;
+                $pos_sales->sales_date = $request->date;
+                $pos_sales->status = $request->status;
+                $pos_sales->emp_id = 'a-'.$emp_id;
+                $pos_sales->comp_name = $comp_name;
+                $pos_sales->save();
+                foreach ($request->products as $product) {
+                    $product['sales_id'] = $pos_sales->id;
+                    $product['date'] = $request->date;
+                    POS_soldstock::create($product);
+                }
+            });
+        } catch (\RuntimeException $error) {
+            return back()->with('warning', $error->getMessage());
         }
     
         return back()->with('success','Sales entry is successfully saved.');
@@ -404,136 +403,143 @@ class POSController extends Controller
             $status = 'Balanced';
         }
 
-        DB::transaction(function() use ($pos_sales, $id, $customer_id, $amount_due, $balance, $status, $request, $rows){
-            $pos_sales->customer_id = $customer_id;
-            $pos_sales->amount_due = $amount_due;
-            $pos_sales->amt_balance = $balance;
-            $pos_sales->sales_date = $request->date;
-            $pos_sales->status = $status;
-            $pos_sales->save();
+        try {
+            DB::transaction(function() use ($pos_sales, $id, $customer_id, $amount_due, $balance, $status, $request, $rows){
+                $this->assertAvailableStock($rows, $id);
+                $pos_sales->customer_id = $customer_id;
+                $pos_sales->amount_due = $amount_due;
+                $pos_sales->amt_balance = $balance;
+                $pos_sales->sales_date = $request->date;
+                $pos_sales->status = $status;
+                $pos_sales->save();
 
-            POS_soldstock::where('sales_id', $id)->delete();
-            foreach($rows as $row){
-                POS_soldstock::create($row);
-            }
-        });
+                POS_soldstock::where('sales_id', $id)->delete();
+                foreach($rows as $row){
+                    POS_soldstock::create($row);
+                }
+            });
+        } catch (\RuntimeException $error) {
+            return back()->withInput()->with('warning', $error->getMessage());
+        }
 
         return redirect('point-of-sale/reports')->with('success', 'Sales record has been successfully updated.');
     }
 
-    public function reports(Request $request){ 
-
-        $search_cust_name = $request->search_cust_name;
-        $start = $request->date_from;
-        $end = $request->date_to;
-        $viewstatus = $request->viewstatus;
-
-        if(!empty($search_cust_name)){
-            $pos_reports = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->where(DB::raw('TRIM(CONCAT(customers.first_name, " ", customers.middle_name, " ", customers.last_name, " ", customers.company_name))'), 'LIKE', "%$search_cust_name%")
-            ->orderBy('p_o_s_sales.sales_date', 'DESC')
-            ->paginate(10);
-    
-            $pos_reports_no_pagination = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->where(DB::raw('TRIM(CONCAT(customers.first_name, " ", customers.middle_name, " ", customers.last_name, " ", customers.company_name))'), 'LIKE', "%$search_cust_name%")
-            // ->orderBy('p_o_s_sales.sales_date', 'ASC')
-            ->get();
-    
-            return view('point-of-sale.reports', compact(
-                'pos_reports',
-                'pos_reports_no_pagination',
-                'search_cust_name',
-                'start',
-                'end',
-                'viewstatus'
-                )
-            )->with('i', ($request->input('page', 1) - 1) * 5); 
+    public function reports(Request $request)
+    {
+        $search_cust_name = trim((string) $request->input('search_cust_name', ''));
+        $start = trim((string) $request->input('date_from', ''));
+        $end = trim((string) $request->input('date_to', ''));
+        $viewstatus = trim((string) $request->input('viewstatus', ''));
+        if (!in_array($viewstatus, ['', 'Paid', 'Balanced', 'Unpaid'], true)) {
+            $viewstatus = '';
         }
 
-        if(!empty($start) && !empty($end)){
-            $pos_reports = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->whereDate('p_o_s_sales.sales_date', '>=', $start)
-            ->whereDate('p_o_s_sales.sales_date', '<=', $end)
-            ->orderBy('p_o_s_sales.sales_date', 'DESC')
-            ->paginate(10);
-    
-            $pos_reports_no_pagination = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->whereDate('p_o_s_sales.sales_date', '>=', $start)
-            ->whereDate('p_o_s_sales.sales_date', '<=', $end)
-            // ->orderBy('customers.last_name', 'ASC')
-            // ->orderBy('customers.company_name', 'ASC')
-            ->get();
-    
-            return view('point-of-sale.reports', compact(
-                'pos_reports',
-                'pos_reports_no_pagination',
-                'search_cust_name',
-                'start',
-                'end',
-                'viewstatus'
-                )
-            )->with('i', ($request->input('page', 1) - 1) * 5); 
+        $posQuery = DB::table('p_o_s_sales as s')
+            ->leftJoin('customers as c', 'c.id', '=', 's.customer_id')
+            ->select(DB::raw(
+                "'POS' as source, CAST(s.id AS CHAR) as reference_number, " .
+                "TRIM(CONCAT(COALESCE(c.company_name, ''), ' ', COALESCE(c.first_name, ''), ' ', " .
+                "COALESCE(c.middle_name, ''), ' ', COALESCE(c.last_name, ''))) as customer_name, " .
+                "s.amount_due as amount_due, DATE(s.sales_date) as transaction_date, " .
+                "s.status as status_label, COALESCE(s.amt_balance, 0) as balance, " .
+                "s.id as pos_id, NULL as app_order_id"
+            ));
+
+        $includeAppOrders = Schema::hasTable('botkeeping_orders') &&
+            Schema::hasColumn('botkeeping_orders', 'firestore_order_id') &&
+            Schema::hasColumn('botkeeping_orders', 'order_number') &&
+            Schema::hasColumn('botkeeping_orders', 'customer_name') &&
+            Schema::hasColumn('botkeeping_orders', 'total') &&
+            Schema::hasColumn('botkeeping_orders', 'fulfillment') &&
+            Schema::hasColumn('botkeeping_orders', 'status') &&
+            Schema::hasColumn('botkeeping_orders', 'ordered_at');
+
+        $appQuery = null;
+        if ($includeAppOrders) {
+            $completionDate = Schema::hasColumn('botkeeping_orders', 'delivered_at')
+                ? 'COALESCE(o.delivered_at, o.ordered_at)' : 'o.ordered_at';
+            $appQuery = DB::table('botkeeping_orders as o')
+                ->select(DB::raw(
+                    "'App' as source, CAST(o.order_number AS CHAR) as reference_number, " .
+                    "COALESCE(o.customer_name, 'Customer') as customer_name, " .
+                    "o.total as amount_due, DATE(" . $completionDate . ") as transaction_date, " .
+                    "CASE WHEN LOWER(o.fulfillment) = 'pickup' OR LOWER(o.status) = 'pickedup' THEN 'Paid - Picked up' " .
+                    "ELSE 'Paid - Delivered' END as status_label, 0 as balance, " .
+                    "NULL as pos_id, o.firestore_order_id as app_order_id"
+                ))
+                // Pickup completion is represented as either delivered + pickup
+                // fulfillment or the legacy pickedup status.
+                ->whereRaw('LOWER(o.status) IN (?, ?)', ['delivered', 'pickedup']);
         }
 
-        if($viewstatus){
-           
-            $pos_reports = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->where('p_o_s_sales.status', '=', $viewstatus)
-            ->orderBy('p_o_s_sales.sales_date', 'DESC')
-            // ->orderBy('customers.last_name', 'ASC')
-            ->paginate(10);
-    
-            $pos_reports_no_pagination = DB::table('p_o_s_sales')
-            ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-            ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-            ->where('p_o_s_sales.status', '=', $viewstatus)
-            ->orderBy('p_o_s_sales.sales_date', 'DESC')
-            // ->orderBy('customers.last_name', 'ASC')
-            ->get();
-    
-            return view('point-of-sale.reports', compact(
-                'pos_reports',
-                'pos_reports_no_pagination',
-                'search_cust_name',
-                'start',
-                'end',
-                'viewstatus'
-                )
-            )->with('i', ($request->input('page', 1) - 1) * 5); 
+        if ($search_cust_name !== '') {
+            $like = '%' . $search_cust_name . '%';
+            $posQuery->whereRaw(
+                "TRIM(CONCAT(COALESCE(c.company_name, ''), ' ', COALESCE(c.first_name, ''), ' ', " .
+                "COALESCE(c.middle_name, ''), ' ', COALESCE(c.last_name, ''))) LIKE ?",
+                [$like]
+            );
+            if ($appQuery) {
+                $appQuery->where('o.customer_name', 'like', $like);
+            }
+        }
+        if ($start !== '') {
+            $posQuery->whereDate('s.sales_date', '>=', $start);
+            if ($appQuery) {
+                $appQuery->whereRaw('DATE(' . $completionDate . ') >= ?', [$start]);
+            }
+        }
+        if ($end !== '') {
+            $posQuery->whereDate('s.sales_date', '<=', $end);
+            if ($appQuery) {
+                $appQuery->whereRaw('DATE(' . $completionDate . ') <= ?', [$end]);
+            }
+        }
+        if ($viewstatus === 'Paid') {
+            $posQuery->where('s.status', 'Paid');
+        } elseif (in_array($viewstatus, ['Balanced', 'Unpaid'], true)) {
+            $posQuery->where('s.status', $viewstatus);
+            if ($appQuery) {
+                $appQuery->whereRaw('1 = 0');
+            }
         }
 
-        $pos_reports = DB::table('p_o_s_sales')
-        ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-        ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-        ->orderBy('p_o_s_sales.sales_date', 'DESC')
-        // ->orderBy('customers.last_name', 'ASC')
-        ->paginate(10);
+        $posSql = $posQuery->toSql();
+        $bindings = $posQuery->getBindings();
+        $unionSql = $posSql;
+        if ($appQuery) {
+            $unionSql .= ' UNION ALL ' . $appQuery->toSql();
+            $bindings = array_merge($bindings, $appQuery->getBindings());
+        }
 
-        $pos_reports_no_pagination = DB::table('p_o_s_sales')
-        ->leftjoin('customers', 'customers.id', '=', 'p_o_s_sales.customer_id')
-        ->select('customers.*', 'p_o_s_sales.*', 'p_o_s_sales.id as id', 'customers.id as cust_id')
-        // ->orderBy('customers.last_name', 'ASC')
-        ->get();
+        $totals = DB::select(
+            'SELECT COUNT(*) as row_count, COALESCE(SUM(amount_due), 0) as amount_due, ' .
+            'COALESCE(SUM(balance), 0) as balance FROM (' . $unionSql . ') as combined_reports',
+            $bindings
+        );
+        $overall_amount_due = isset($totals[0]) ? (float) $totals[0]->amount_due : 0;
+        $overall_balanced = isset($totals[0]) ? (float) $totals[0]->balance : 0;
+        $totalRows = isset($totals[0]) ? (int) $totals[0]->row_count : 0;
+
+        $perPage = 10;
+        $page = max(1, (int) $request->input('page', 1));
+        $offset = ($page - 1) * $perPage;
+        $rows = DB::select(
+            'SELECT * FROM (' . $unionSql . ') as combined_reports ' .
+            'ORDER BY transaction_date DESC, source ASC, reference_number DESC LIMIT ? OFFSET ?',
+            array_merge($bindings, [$perPage, $offset])
+        );
+        $pos_reports = new LengthAwarePaginator(
+            collect($rows), $totalRows, $perPage, $page,
+            ['path' => $request->url(), 'query' => $request->query()]
+        );
+        $search_cust_name = $request->input('search_cust_name', '');
 
         return view('point-of-sale.reports', compact(
-            'pos_reports',
-            'pos_reports_no_pagination',
-            'search_cust_name',
-            'start',
-            'end',
-            'viewstatus'
-            )
-        )->with('i', ($request->input('page', 1) - 1) * 5);
+            'pos_reports', 'search_cust_name', 'start', 'end', 'viewstatus',
+            'overall_amount_due', 'overall_balanced'
+        ));
     }
 
     public function inventory(Request $request){
@@ -545,10 +551,11 @@ class POSController extends Controller
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as reserved_qty";
         
         $invData  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
         ->orderBy('prod.sr_priority', 'ASC')
@@ -565,13 +572,16 @@ class POSController extends Controller
                 ->orderBy('variant_name', 'ASC')
                 ->get();
             foreach ($variants as $variant) {
+                $variant->reserved_qty = (int) DB::table('inventory_order_reservations')
+                    ->where('variant_id', $variant->id)->sum('quantity');
+                $variant->stock_qty = max(0, (int) $variant->stock_qty - $variant->reserved_qty);
                 $variantStockByProduct[$variant->product_id][] = $variant;
             }
         }
 
         $overAlltotal  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
         ->orderBy('prod.sr_priority', 'ASC')
@@ -619,15 +629,16 @@ class POSController extends Controller
 
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id AND pos_ss.date BETWEEN '$startDate' AND '$endDate') + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id AND DATE(od.created_at) BETWEEN '$startDate' AND '$endDate') as sold_qty";
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as reserved_qty";
 
         $invData  = Product::from('products as prod')
-        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', "Active")
         ->orderBy('prod.name', 'ASC')
         ->paginate(10);
 
         $overAlltotal  = Product::from('products as prod')
-        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.inventory_status', '=', "Active")
         ->orderBy('prod.name', 'ASC')
         ->get();
@@ -663,10 +674,11 @@ class POSController extends Controller
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_ss where prod.id = pos_ss.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as sold_qty";
+        $reserved_qty = "(SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where res.product_id = prod.id) as reserved_qty";
         
         $invData  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.name', 'LIKE', "%$search_products%")
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
@@ -675,7 +687,7 @@ class POSController extends Controller
 
         $overAlltotal  = Product::from('products as prod')
         ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
         ->where('prod.name', 'LIKE', "%$search_products%")
         ->where('prod.inventory_status', '=', 'Active')
         ->orderBy('prod.name', 'ASC')
@@ -841,7 +853,7 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as sold_qty";
     
         if(!empty($request->prod_id)) {
 
@@ -1129,7 +1141,7 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as sold_qty";
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where res.product_id = prod.id) as sold_qty";
     
         if(!empty($request->prod_id)) {
 
@@ -1222,29 +1234,26 @@ class POSController extends Controller
             $customer_id = $request->customer_id;
         }
 
-        $pos_sales = new POS_sales();
-        $pos_sales->customer_id = $customer_id;
-        $pos_sales->amount_due = $request->amount_due;
-        $pos_sales->amt_balance = $request->amt_balance;
-        $pos_sales->sales_date = $request->date;
-        $pos_sales->status = $request->status;
-        $pos_sales->emp_id = $emp_id;
-        $pos_sales->comp_name = $comp_name;
-        $pos_sales->save();
-
-        $pos_sales = POS_sales::latest()->first();
-        $sales_id = $pos_sales->id;
-
-        foreach($request->products as $product) {
-
-            $product['sales_id'] = $sales_id;
-            $product['product_id'] = $product['product_id'];
-            $product['qty'] = $product['qty'];
-            $product['price'] = $product['price'];
-            $product['amount'] = $product['amount'];
-            $product['date'] = $request->date;
-
-            POS_soldstock::create($product);
+        try {
+            DB::transaction(function () use ($request, $customer_id, $emp_id, $comp_name) {
+                $this->assertAvailableStock($request->products);
+                $pos_sales = new POS_sales();
+                $pos_sales->customer_id = $customer_id;
+                $pos_sales->amount_due = $request->amount_due;
+                $pos_sales->amt_balance = $request->amt_balance;
+                $pos_sales->sales_date = $request->date;
+                $pos_sales->status = $request->status;
+                $pos_sales->emp_id = $emp_id;
+                $pos_sales->comp_name = $comp_name;
+                $pos_sales->save();
+                foreach ($request->products as $product) {
+                    $product['sales_id'] = $pos_sales->id;
+                    $product['date'] = $request->date;
+                    POS_soldstock::create($product);
+                }
+            });
+        } catch (\RuntimeException $error) {
+            return back()->with('warning', $error->getMessage());
         }
     
         return back()->with('success','Sales entry is successfully saved.');
@@ -1428,5 +1437,41 @@ class POSController extends Controller
         }
         return redirect('point-of-sale/reports')
             ->with('success', 'Paying balance is done.');
+    }
+
+    private function assertAvailableStock($rows, $excludedSalesId = null)
+    {
+        $required = [];
+        foreach ($rows as $row) {
+            $productId = isset($row['product_id']) ? (int) $row['product_id'] : 0;
+            $quantity = isset($row['qty']) ? (float) $row['qty'] : 0;
+            if ($productId < 1 || $quantity <= 0) {
+                throw new \RuntimeException('A POS item has an invalid product or quantity.');
+            }
+            $required[$productId] = isset($required[$productId])
+                ? $required[$productId] + $quantity : $quantity;
+        }
+        $productIds = array_keys($required);
+        sort($productIds);
+        foreach ($productIds as $productId) {
+            $product = DB::table('products')->where('id', $productId)->lockForUpdate()->first();
+            if (!$product) {
+                throw new \RuntimeException('A POS product no longer exists. Refresh the sale and try again.');
+            }
+            $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
+            $soldQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId);
+            if ($excludedSalesId !== null) {
+                $soldQuery->where('sales_id', '<>', $excludedSalesId);
+            }
+            $sold = (float) $soldQuery->sum('qty');
+            $orderSold = Schema::hasTable('inventory_order_deductions')
+                ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
+            $reserved = Schema::hasTable('inventory_order_reservations')
+                ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
+            $available = $added - $sold - $orderSold - $reserved;
+            if ($available + 0.00001 < $required[$productId]) {
+                throw new \RuntimeException('Not enough available stock for ' . $product->name . '. Available: ' . max(0, $available) . ', requested: ' . $required[$productId] . '.');
+            }
+        }
     }
 }
