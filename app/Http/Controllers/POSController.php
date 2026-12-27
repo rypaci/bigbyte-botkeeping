@@ -875,33 +875,23 @@ class POSController extends Controller
                 ->get(['p.id', 'p.name', 'p.price as product_price', 'pv.id as variant_id', 'pv.variant_name', 'pv.price_override', 'pv.stock_qty']);
         }
 
-        $variantProductIds = [];
-        foreach ($variants as $variant) {
-            $variantProductIds[(int) $variant->id] = true;
-        }
-
         foreach ($products as $product) {
-            // Variant products must be selected as a concrete sellable size;
-            // showing the parent here would add stock against the wrong SKU.
-            if (isset($variantProductIds[(int) $product->id])) {
-                continue;
-            }
+            // The plain product is sellable alongside its size variants; its
+            // stock excludes rows recorded against a variant.
             $available = $this->posProductAvailableStock($product->id);
-            $label = trim($product->name . (!empty($product->sr_priority) ? ' - ' . $product->sr_priority : ''));
             $response[] = [
                 'id' => (int) $product->id, 'variant_id' => null,
-                'label' => $label . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format((float) $product->price, 2),
+                'label' => $product->name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $product->name,
             ];
         }
 
         foreach ($variants as $variant) {
             $available = $this->posVariantAvailableStock($variant->variant_id, $variant->stock_qty);
-            $price = $variant->price_override !== null ? (float) $variant->price_override : (float) $variant->product_price;
             $response[] = [
                 'id' => (int) $variant->id, 'variant_id' => (int) $variant->variant_id,
                 'variant_name' => $variant->variant_name,
-                'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format($price, 2),
+                'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $variant->name . ' - ' . $variant->variant_name,
             ];
         }
@@ -932,8 +922,8 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as sold_qty";
-    
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id AND pos_s.variant_id IS NULL) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id AND res.variant_id IS NULL) as sold_qty";
+
         if(!empty($request->prod_id)) {
 
             $searchproduct  = Product::from('products as prod')
@@ -963,12 +953,28 @@ class POSController extends Controller
     private function posProductAvailableStock($productId)
     {
         $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-        $posSold = (float) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
+        $posSoldQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId);
+        $this->excludeVariantRows($posSoldQuery, 'p_o_s_soldstocks');
+        $posSold = (float) $posSoldQuery->sum('qty');
         $orderSold = Schema::hasTable('inventory_order_deductions')
             ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
-        $reserved = Schema::hasTable('inventory_order_reservations')
-            ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
+        $reserved = 0;
+        if (Schema::hasTable('inventory_order_reservations')) {
+            $reservedQuery = DB::table('inventory_order_reservations')->where('product_id', $productId);
+            $this->excludeVariantRows($reservedQuery, 'inventory_order_reservations');
+            $reserved = (float) $reservedQuery->sum('quantity');
+        }
         return max(0, $added - $posSold - $orderSold - $reserved);
+    }
+
+    // Rows sold or reserved against a size variant draw from that variant's
+    // stock, not from the plain product's inventory.
+    private function excludeVariantRows($query, $table)
+    {
+        if (Schema::hasColumn($table, 'variant_id')) {
+            $query->whereNull('variant_id');
+        }
+        return $query;
     }
 
     private function posVariantAvailableStock($variantId, $stockQty, $excludedSalesId = null)
@@ -1583,14 +1589,19 @@ class POSController extends Controller
             }
             $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
             $soldQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId);
+            $this->excludeVariantRows($soldQuery, 'p_o_s_soldstocks');
             if ($excludedSalesId !== null) {
                 $soldQuery->where('sales_id', '<>', $excludedSalesId);
             }
             $sold = (float) $soldQuery->sum('qty');
             $orderSold = Schema::hasTable('inventory_order_deductions')
                 ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
-            $reserved = Schema::hasTable('inventory_order_reservations')
-                ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
+            $reserved = 0;
+            if (Schema::hasTable('inventory_order_reservations')) {
+                $reservedQuery = DB::table('inventory_order_reservations')->where('product_id', $productId);
+                $this->excludeVariantRows($reservedQuery, 'inventory_order_reservations');
+                $reserved = (float) $reservedQuery->sum('quantity');
+            }
             $available = $added - $sold - $orderSold - $reserved;
             if ($available + 0.00001 < $required[$productId]) {
                 throw new \RuntimeException('Not enough available stock for ' . $product->name . '. Available: ' . max(0, $available) . ', requested: ' . $required[$productId] . '.');
