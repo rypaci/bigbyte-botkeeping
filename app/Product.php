@@ -24,19 +24,13 @@ class Product extends Model
             $products = \DB::table('products as prod')
                 ->where('prod.inventory_status', 'Active')
                 ->where('prod.signature_product', 'Yes')
-                ->select(
-                    'prod.id',
-                    'prod.name',
-                    'prod.stock_threshold',
-                    \DB::raw('(SELECT COALESCE(SUM(inv.added_qty), 0) FROM inventories inv WHERE inv.pro_id = prod.id) as total_stock'),
-                    \DB::raw('(SELECT COALESCE(SUM(poss.qty), 0) FROM p_o_s_soldstocks poss WHERE poss.product_id = prod.id) as total_soldstock')
-                )
+                ->select('prod.id', 'prod.name', 'prod.stock_threshold')
                 ->orderBy('prod.name', 'ASC')
                 ->get();
 
             $stocks = [];
             foreach ($products as $product) {
-                $remaining = (int) $product->total_stock - (int) $product->total_soldstock;
+                $remaining = (int) self::plainAvailableStock($product->id);
                 $stocks[] = [
                     'product_id' => $product->id,
                     'product_name' => $product->name,
@@ -46,5 +40,67 @@ class Product extends Model
             }
 
             return $stocks;
+        }
+
+        /**
+         * Remaining stock of the plain product (not a size variant): inventory added, less POS
+         * sales, completed online orders and open reservations that were not for a variant.
+         * Variant sales draw from product_variants.stock_qty instead.
+         * Pass $excludedSalesId to ignore one POS sale's rows (when editing that sale).
+         */
+        public static function plainAvailableStock($productId, $excludedSalesId = null)
+        {
+            $added = (float) \DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
+
+            $posSoldQuery = \DB::table('p_o_s_soldstocks')->where('product_id', $productId);
+            self::whereNoVariant($posSoldQuery, 'p_o_s_soldstocks');
+            if ($excludedSalesId !== null) {
+                $posSoldQuery->where('sales_id', '<>', $excludedSalesId);
+            }
+            $posSold = (float) $posSoldQuery->sum('qty');
+
+            $reserved = 0;
+            if (\Schema::hasTable('inventory_order_reservations')) {
+                $reservedQuery = \DB::table('inventory_order_reservations')->where('product_id', $productId);
+                self::whereNoVariant($reservedQuery, 'inventory_order_reservations');
+                $reserved = (float) $reservedQuery->sum('quantity');
+            }
+
+            return $added - $posSold - self::plainOrderDeductedQty($productId) - $reserved;
+        }
+
+        /**
+         * Completed online-order quantity taken from the plain product. inventory_order_deductions
+         * has no variant_id and records sized items under the parent product too, so subtract the
+         * sized order items of those same orders.
+         */
+        public static function plainOrderDeductedQty($productId)
+        {
+            if (!\Schema::hasTable('inventory_order_deductions')) {
+                return 0;
+            }
+            $deducted = (float) \DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity');
+
+            if ($deducted > 0 && \Schema::hasTable('botkeeping_order_items')
+                && \Schema::hasColumn('botkeeping_order_items', 'variant_id')) {
+                $variantQty = (float) \DB::table('botkeeping_order_items')
+                    ->where('product_id', $productId)
+                    ->whereNotNull('variant_id')
+                    ->whereIn('firestore_order_id', function ($query) use ($productId) {
+                        $query->select('order_id')->from('inventory_order_deductions')->where('product_id', $productId);
+                    })
+                    ->sum('quantity');
+                $deducted -= $variantQty;
+            }
+
+            return max(0, $deducted);
+        }
+
+        private static function whereNoVariant($query, $table)
+        {
+            if (\Schema::hasColumn($table, 'variant_id')) {
+                $query->whereNull('variant_id');
+            }
+            return $query;
         }
 }
