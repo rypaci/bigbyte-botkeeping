@@ -172,6 +172,22 @@ Route::get('api/v1/orders/{orderId}/messages', 'Api\\InventoryApiController@orde
 Route::post('api/v1/orders/{orderId}/messages', 'Api\\InventoryApiController@sendOrderMessage')
     ->where('orderId', '[A-Za-z0-9_-]{1,64}')
     ->middleware('throttle:60,1');
+Route::options('api/v1/courses/sso-ticket', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+});
+Route::post('api/v1/courses/sso-ticket', 'Api\\InventoryApiController@createCourseSsoTicket')
+    ->middleware('throttle:20,1');
+Route::options('api/v1/courses/sso-redeem', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+});
+Route::post('api/v1/courses/sso-redeem', 'Api\\InventoryApiController@redeemCourseSsoTicket')
+    ->middleware('throttle:60,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}', function ($orderId) {

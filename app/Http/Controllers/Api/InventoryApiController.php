@@ -18,6 +18,104 @@ use Illuminate\Support\Facades\Validator;
 
 class InventoryApiController extends Controller
 {
+    /** Issue a short-lived, opaque course sign-in ticket to a verified customer. */
+    public function createCourseSsoTicket(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request, ['customer']);
+        if ($auth['status'] !== 200) {
+            return response()->json(['message' => $auth['message']], $auth['status']);
+        }
+
+        $email = isset($auth['email']) ? trim((string) $auth['email']) : '';
+        if (empty($auth['email_verified']) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return response()->json([
+                'message' => 'Verify your email in the app account before opening Courses.',
+            ], 403);
+        }
+
+        $googleIdToken = trim((string) $request->input('google_id_token'));
+        if ($googleIdToken === '' || strlen($googleIdToken) > 8192) {
+            return response()->json([
+                'message' => 'Reconfirm the Google account linked to your app account, then retry Courses.',
+            ], 422);
+        }
+
+        $secret = (string) config('services.courses_sso.secret');
+        $courseUrl = rtrim((string) config('services.courses_sso.base_url'), '/');
+        if (strlen($secret) < 32 || $courseUrl === '') {
+            return response()->json([
+                'message' => 'Course sign-in is not configured on the server.',
+            ], 503);
+        }
+
+        try {
+            $ticket = bin2hex(random_bytes(32));
+        } catch (\Exception $exception) {
+            return response()->json(['message' => 'Could not start course sign-in.'], 503);
+        }
+
+        $expiresAt = date('Y-m-d H:i:s', time() + 90);
+        DB::table('courses_sso_tickets')->where('expires_at', '<=', date('Y-m-d H:i:s'))->delete();
+        DB::table('courses_sso_tickets')->insert([
+            'token_hash' => hash('sha256', $ticket),
+            'firebase_uid' => $auth['uid'],
+            'email' => $email,
+            'name' => trim((string) ($auth['name'] ?? '')),
+            'google_id_token' => \Illuminate\Support\Facades\Crypt::encrypt($googleIdToken),
+            'email_verified' => 1,
+            'expires_at' => $expiresAt,
+            'created_at' => date('Y-m-d H:i:s'),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+
+        $ticketUrl = $courseUrl . '/app-login?ticket=' . rawurlencode($ticket);
+        return response()->json(['ticket_url' => $ticketUrl], 200)
+            ->header('Cache-Control', 'no-store, private');
+    }
+
+    /** Redeem a course ticket once, for the trusted course server only. */
+    public function redeemCourseSsoTicket(Request $request)
+    {
+        $secret = (string) config('services.courses_sso.secret');
+        $authorization = (string) $request->header('Authorization');
+        if (strlen($secret) < 32 ||
+            !preg_match('/^Bearer\s+(.+)$/i', $authorization, $matches) ||
+            !hash_equals($secret, $matches[1])) {
+            return response()->json(['message' => 'Unauthorized.'], 401);
+        }
+
+        $ticket = trim((string) $request->input('ticket'));
+        if (!preg_match('/^[a-f0-9]{64}$/', $ticket)) {
+            return response()->json(['message' => 'This course sign-in link is invalid or expired.'], 401);
+        }
+
+        $identity = DB::transaction(function () use ($ticket) {
+            $row = DB::table('courses_sso_tickets')
+                ->where('token_hash', hash('sha256', $ticket))
+                ->where('expires_at', '>', date('Y-m-d H:i:s'))
+                ->lockForUpdate()
+                ->first();
+            if (!$row) {
+                return null;
+            }
+            DB::table('courses_sso_tickets')->where('token_hash', $row->token_hash)->delete();
+            return [
+                'firebase_uid' => $row->firebase_uid,
+                'email' => $row->email,
+                'name' => $row->name,
+                'email_verified' => (bool) $row->email_verified,
+                'google_id_token' => \Illuminate\Support\Facades\Crypt::decrypt($row->google_id_token),
+                'app_role' => 'customer',
+            ];
+        });
+
+        if (!$identity) {
+            return response()->json(['message' => 'This course sign-in link is invalid or expired.'], 401);
+        }
+        return response()->json(['identity' => $identity], 200)
+            ->header('Cache-Control', 'no-store, private');
+    }
+
     private function navigationCatalogs()
     {
         return [
@@ -2586,6 +2684,8 @@ class InventoryApiController extends Controller
             // applies when local development is enabled on a loopback request.
             $uid = '';
             $name = '';
+            $email = '';
+            $emailVerified = false;
             if (preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
                 $tokenParts = explode('.', $matches[1]);
                 if (isset($tokenParts[1])) {
@@ -2594,11 +2694,21 @@ class InventoryApiController extends Controller
                     if (is_array($claims)) {
                         $uid = (string) ($claims['user_id'] ?? $claims['sub'] ?? '');
                         $name = (string) ($claims['name'] ?? $claims['email'] ?? '');
+                        $email = (string) ($claims['email'] ?? '');
+                        $emailVerified = !empty($claims['email_verified']);
                     }
                 }
             }
 
-            return ['status' => 200, 'uid' => $uid, 'role' => 'local_dev', 'name' => $name, 'local_dev' => true];
+            return [
+                'status' => 200,
+                'uid' => $uid,
+                'role' => 'local_dev',
+                'name' => $name,
+                'email' => $email,
+                'email_verified' => $emailVerified,
+                'local_dev' => true,
+            ];
         }
 
         if (!preg_match('/^Bearer\s+(.+)$/i', (string) $request->header('Authorization'), $matches)) {
@@ -2695,7 +2805,14 @@ class InventoryApiController extends Controller
         }
 
         return in_array($role, $allowedRoles, true)
-            ? ['status' => 200, 'uid' => $uid, 'role' => $role, 'name' => $name]
+            ? [
+                'status' => 200,
+                'uid' => $uid,
+                'role' => $role,
+                'name' => $name,
+                'email' => isset($accountUser['email']) ? $accountUser['email'] : '',
+                'email_verified' => !empty($accountUser['emailVerified']),
+            ]
             : ['status' => 403, 'message' => 'This Firebase account cannot access inventory.'];
     }
 

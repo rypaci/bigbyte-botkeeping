@@ -41,6 +41,11 @@ return [
             ?: 'AIzaSyBDAL-hl5TlK97XX0Kek5Dye8Tw_IIq12g',
     ],
 
+    'courses_sso' => [
+        'base_url' => env('COURSES_BASE_URL', 'https://bigbyteaquaventures.com/courses'),
+        'secret' => env('COURSES_SSO_SECRET'),
+    ],
+
     'inventory_api' => [
         'allow_local_dev' => env('BOTKEEPING_INVENTORY_ALLOW_LOCAL_DEV', false),
     ],

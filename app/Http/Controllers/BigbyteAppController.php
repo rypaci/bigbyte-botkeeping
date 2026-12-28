@@ -40,6 +40,16 @@ class BigbyteAppController extends Controller
         $search = trim((string) $request->input('search', ''));
         $search = substr($search, 0, 100);
 
+        $stockRemainingExpr = '(SELECT COALESCE(SUM(inv.added_qty), 0) FROM inventories inv WHERE inv.pro_id = p.id)'
+            . ' - (SELECT COALESCE(SUM(pos.qty), 0) FROM p_o_s_soldstocks pos WHERE pos.product_id = p.id)';
+        if (Schema::hasTable('inventory_order_deductions')) {
+            $stockRemainingExpr .= ' - (SELECT COALESCE(SUM(od.quantity), 0) FROM inventory_order_deductions od WHERE od.product_id = p.id)';
+        }
+        if (Schema::hasTable('inventory_order_reservations')) {
+            $stockRemainingExpr .= ' - (SELECT COALESCE(SUM(res.quantity), 0) FROM inventory_order_reservations res WHERE res.product_id = p.id)';
+        }
+        $stockRemainingExpr .= ' as stock_remaining';
+
         $productQuery = DB::table('products as p')
             ->leftJoin('vendors as v', 'v.id', '=', 'p.vendor_id')
             ->select(
@@ -53,7 +63,7 @@ class BigbyteAppController extends Controller
                 'p.sr_priority',
                 'p.barcode',
                 'p.signature_product',
-                DB::raw('(SELECT COALESCE(SUM(inv.added_qty), 0) FROM inventories inv WHERE inv.pro_id = p.id) - (SELECT COALESCE(SUM(pos.qty), 0) FROM p_o_s_soldstocks pos WHERE pos.product_id = p.id) - (SELECT COALESCE(SUM(od.quantity), 0) FROM inventory_order_deductions od WHERE od.product_id = p.id) - (SELECT COALESCE(SUM(res.quantity), 0) FROM inventory_order_reservations res WHERE res.product_id = p.id) as stock_remaining'),
+                DB::raw($stockRemainingExpr),
                 Schema::hasColumn('products', 'has_variants')
                     ? 'p.has_variants'
                     : DB::raw('0 as has_variants'),
