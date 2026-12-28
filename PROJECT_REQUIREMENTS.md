@@ -31,6 +31,8 @@ flutter run -d chrome --dart-define=BOTKEEPING_API_URL=http://127.0.0.1:8000
 
 XAMPP Apache and MySQL may be running in the background. MySQL is used by Laravel; `artisan serve` serves the Laravel app. Keep local Flutter-to-Laravel CORS working, including preflight headers `Authorization`, `Cache-Control`, `Content-Type`, and `Pragma`. Binary file responses must receive headers via the Symfony response headers bag, not Laravel's `header()` method.
 
+The developer actively tests against this local setup (the reason for the local serve commands above). After editing Laravel code, restart `php artisan serve` so PHP's opcache picks up the changes; after editing Flutter code, restart (or hot-restart) `flutter run` so the new build is served. Keep local-dev compatibility in mind (`local_dev` auth flags, CORS, and `http://127.0.0.1:8000`).
+
 ## App roles, Firebase, and monitoring
 
 - The App is Flutter and serves both smart water monitoring / pond management and Botkeeping shop/order workflows. Keep these domains working together without treating either as the whole app.

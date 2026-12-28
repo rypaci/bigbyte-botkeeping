@@ -1249,17 +1249,36 @@ class InventoryApiController extends Controller
             'out_for_delivery', 'delivered',
         ];
         if ($scope === 'messaging') {
-            // Orders the account actually has a conversation on: customers see
-            // their own; farm operators/subscribers see their own plus orders
-            // they are the assigned approver of; branch managers see active
-            // orders (read-only); admins see all. Unassigned orders are excluded
-            // so no outsider is exposed to a conversation they are not part of.
-            if ($auth['role'] === 'branch_manager') {
+            // Orders the account is allowed to review: customers see their own;
+            // operators can see unassigned pending orders and orders assigned
+            // to them; subscribers see their own and assigned orders; admins
+            // and branch managers can review all active and delivered orders.
+            if (in_array($auth['role'], ['admin', 'branch_manager'], true)) {
+                // Keep this feed aligned with orderChatContext(), which allows
+                // supervisors to review pending, ongoing, and delivered orders.
                 $query->whereIn('status', $activeStatuses);
-            } elseif ($auth['role'] !== 'admin') {
+                if (Schema::hasColumn('botkeeping_orders', 'order_source')) {
+                    $query->where(function ($source) {
+                        $source->whereNull('order_source')
+                            ->orWhere('order_source', '!=', 'walk_in');
+                    });
+                }
+            } elseif ($auth['role'] === 'farm_operator') {
+                $query->where(function ($q) use ($auth) {
+                    $q->where('customer_uid', $auth['uid'])
+                        ->orWhere('approved_by_uid', $auth['uid'])
+                        ->orWhere(function ($pending) {
+                            $pending->where('status', 'submitted')
+                                ->where(function ($unassigned) {
+                                    $unassigned->whereNull('approved_by_uid')
+                                        ->orWhere('approved_by_uid', '');
+                                });
+                        });
+                });
+            } else {
                 $query->where(function ($q) use ($auth) {
                     $q->where('customer_uid', $auth['uid']);
-                    if (in_array($auth['role'], ['farm_operator', 'subscriber'], true)) {
+                    if ($auth['role'] === 'subscriber') {
                         $q->orWhere('approved_by_uid', $auth['uid']);
                     }
                 });
@@ -1293,9 +1312,9 @@ class InventoryApiController extends Controller
             $canSeeUnassignedMessages = in_array($auth['role'], ['farm_operator'], true) ||
                 ($auth['role'] === 'subscriber' && $request->query('scope') === 'operator') ||
                 (!empty($auth['local_dev']) && $request->query('scope') !== 'mine');
-            foreach (DB::table('botkeeping_order_messages')
-                ->whereIn('order_id', $ids)
-                ->where(function ($query) use ($auth, $canSeeUnassignedMessages) {
+            $unreadQuery = DB::table('botkeeping_order_messages')->whereIn('order_id', $ids);
+            if (!in_array($auth['role'], ['admin', 'branch_manager'], true)) {
+                $unreadQuery->where(function ($query) use ($auth, $canSeeUnassignedMessages) {
                     $query->where('recipient_uid', $auth['uid']);
                     if ($canSeeUnassignedMessages) {
                         $query->orWhere(function ($unassigned) use ($auth) {
@@ -1303,8 +1322,9 @@ class InventoryApiController extends Controller
                                 ->where('sender_uid', '!=', $auth['uid']);
                         });
                     }
-                })
-                ->whereNull('read_at')
+                });
+            }
+            foreach ($unreadQuery->whereNull('read_at')
                 ->select('order_id', DB::raw('COUNT(*) as unread_count'))
                 ->groupBy('order_id')->get() as $unreadRow) {
                 $unreadByOrder[$unreadRow->order_id] = (int) $unreadRow->unread_count;
