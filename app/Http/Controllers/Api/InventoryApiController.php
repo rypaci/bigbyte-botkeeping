@@ -25,7 +25,7 @@ class InventoryApiController extends Controller
             'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.courses', 'farm.profile_settings'],
             'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.courses', 'branch.profile_settings'],
             'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.profile_settings'],
-            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.courses', 'subscriber.profile_settings'],
+            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.farm_shop', 'subscriber.inventory', 'subscriber.courses', 'subscriber.profile_settings'],
         ];
     }
 
@@ -274,15 +274,7 @@ class InventoryApiController extends Controller
             ], 503);
         }
 
-        $orderDeductionSql = Schema::hasTable('inventory_order_deductions')
-            ? '(SELECT COALESCE(SUM(od.quantity), 0) FROM inventory_order_deductions od WHERE od.product_id = prod.id)'
-            : '0';
-
-        $orderReservationSql = Schema::hasTable('inventory_order_reservations')
-            ? '(SELECT COALESCE(SUM(res.quantity), 0) FROM inventory_order_reservations res WHERE res.product_id = prod.id)'
-            : '0';
-
-        $products = DB::table('products as prod')
+        $productQuery = DB::table('products as prod')
             ->leftJoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
             ->select(
                 'prod.id',
@@ -301,18 +293,48 @@ class InventoryApiController extends Controller
                 'vendors.middle_name',
                 'vendors.last_name',
                 'vendors.company_name',
-                'vendors.individual',
-                DB::raw('(SELECT COALESCE(SUM(inv.added_qty), 0) FROM inventories inv WHERE inv.pro_id = prod.id) as total_added_qty'),
-                DB::raw($orderReservationSql . ' as reserved_qty'),
-                DB::raw('(SELECT COALESCE(SUM(ps.qty), 0) FROM p_o_s_soldstocks ps WHERE ps.product_id = prod.id) + ' . $orderDeductionSql . ' as sold_qty')
+                'vendors.individual'
             )
             ->orderBy('prod.name', 'ASC')
-            ->orderBy('prod.sr_priority', 'ASC')
-            ->get();
+            ->orderBy('prod.sr_priority', 'ASC');
+        if ($request->query('active_only') === '1') {
+            $productQuery->where('prod.inventory_status', 'Active');
+        }
+        $products = $productQuery->get();
 
         $productIds = array_map(function ($product) {
             return $product->id;
         }, $products);
+        $addedByProduct = [];
+        $reservedByProduct = [];
+        $posSoldByProduct = [];
+        $orderSoldByProduct = [];
+        if (!empty($productIds)) {
+            foreach (DB::table('inventories')->whereIn('pro_id', $productIds)
+                ->select('pro_id', DB::raw('SUM(added_qty) as quantity'))
+                ->groupBy('pro_id')->get() as $row) {
+                $addedByProduct[(int) $row->pro_id] = (int) $row->quantity;
+            }
+            if (Schema::hasTable('inventory_order_reservations')) {
+                foreach (DB::table('inventory_order_reservations')->whereIn('product_id', $productIds)
+                    ->select('product_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('product_id')->get() as $row) {
+                    $reservedByProduct[(int) $row->product_id] = (int) $row->quantity;
+                }
+            }
+            foreach (DB::table('p_o_s_soldstocks')->whereIn('product_id', $productIds)
+                ->select('product_id', DB::raw('SUM(qty) as quantity'))
+                ->groupBy('product_id')->get() as $row) {
+                $posSoldByProduct[(int) $row->product_id] = (int) $row->quantity;
+            }
+            if (Schema::hasTable('inventory_order_deductions')) {
+                foreach (DB::table('inventory_order_deductions')->whereIn('product_id', $productIds)
+                    ->select('product_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('product_id')->get() as $row) {
+                    $orderSoldByProduct[(int) $row->product_id] = (int) $row->quantity;
+                }
+            }
+        }
         $recommendationsByProduct = [];
         if (Schema::hasTable('product_recommendations') && !empty($productIds)) {
             $recommendationRows = DB::table('product_recommendations')
@@ -334,13 +356,33 @@ class InventoryApiController extends Controller
                 ->whereIn('product_id', $productIds)
                 ->orderBy('variant_name', 'ASC')
                 ->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty']);
+            $variantIds = [];
             foreach ($variantRows as $variant) {
-                if (Schema::hasTable('inventory_order_reservations')) {
-                    $variant->reserved_qty = (int) DB::table('inventory_order_reservations')
-                        ->where('variant_id', $variant->id)->sum('quantity');
+                $variantIds[] = (int) $variant->id;
+            }
+            $reservedByVariant = [];
+            if (Schema::hasTable('inventory_order_reservations') && !empty($variantIds)) {
+                foreach (DB::table('inventory_order_reservations')
+                    ->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $reservedByVariant[(int) $row->variant_id] = (int) $row->quantity;
                 }
-                $variant->pos_sold_qty = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
-                    ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variant->id)->sum('qty') : 0;
+            }
+            $soldByVariant = [];
+            if (Schema::hasColumn('p_o_s_soldstocks', 'variant_id') && !empty($variantIds)) {
+                foreach (DB::table('p_o_s_soldstocks')
+                    ->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(qty) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $soldByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                }
+            }
+            foreach ($variantRows as $variant) {
+                $variant->reserved_qty = isset($reservedByVariant[(int) $variant->id])
+                    ? $reservedByVariant[(int) $variant->id] : 0;
+                $variant->pos_sold_qty = isset($soldByVariant[(int) $variant->id])
+                    ? $soldByVariant[(int) $variant->id] : 0;
                 $variant->stock_qty = max(0, (int) $variant->stock_qty - (int) ($variant->reserved_qty ?? 0) - $variant->pos_sold_qty);
                 $variantsByProduct[$variant->product_id][] = $variant;
             }
@@ -355,12 +397,14 @@ class InventoryApiController extends Controller
         ];
 
         foreach ($products as $product) {
+            $productId = (int) $product->id;
             $cost = (float) $product->cost_price;
             $selling = (float) $product->selling_price;
             $unitProfit = $selling - $cost;
-            $sold = (int) $product->sold_qty;
-            $added = (int) $product->total_added_qty;
-            $reserved = (int) $product->reserved_qty;
+            $sold = (isset($posSoldByProduct[$productId]) ? $posSoldByProduct[$productId] : 0) +
+                (isset($orderSoldByProduct[$productId]) ? $orderSoldByProduct[$productId] : 0);
+            $added = isset($addedByProduct[$productId]) ? $addedByProduct[$productId] : 0;
+            $reserved = isset($reservedByProduct[$productId]) ? $reservedByProduct[$productId] : 0;
             $supplier = $this->vendorName($product);
             $productImages = $imagesByProduct->get($product->id);
             $productImageUrls = [];
@@ -371,8 +415,9 @@ class InventoryApiController extends Controller
                     $imagePath = public_path('uploads/images/' . $productImage->image_name);
                     if (!File::exists($imagePath)) continue;
                     if ($primaryImage === null) $primaryImage = $productImage;
+                    $imageVersion = filemtime($imagePath) . '-' . filesize($imagePath);
                     $productImageUrls[] = url('api/v1/product-images/' . $productImage->id) .
-                        '?v=' . hash_file('sha256', $imagePath);
+                        '?v=' . $imageVersion;
                 }
             }
 
@@ -415,7 +460,7 @@ class InventoryApiController extends Controller
 
         // Allowlists, so a role added later does not see costs by default.
         $canSeeCosts = in_array($auth['role'], ['admin', 'branch_manager', 'local_dev'], true);
-        $canSeeSuppliers = $canSeeCosts || $auth['role'] === 'farm_operator';
+        $canSeeSuppliers = $canSeeCosts || in_array($auth['role'], ['farm_operator', 'subscriber'], true);
 
         $responseTotals = $totals;
         if (!$canSeeCosts) {
@@ -463,11 +508,10 @@ class InventoryApiController extends Controller
 
         $modified = filemtime($source);
         $sourceSize = filesize($source);
-        $sourceHash = hash_file('sha256', $source);
         $format = $extension === 'png' ? 'png' : 'jpg';
         $directory = public_path('uploads/product-thumbnails');
         $thumbnail = $directory . DIRECTORY_SEPARATOR .
-            'product-' . (int) $id . '-' . $modified . '-' . $sourceSize . '-' . $sourceHash . '.' . $format;
+            'product-' . (int) $id . '-' . $modified . '-' . $sourceSize . '.' . $format;
         if (!File::exists($thumbnail)) {
             if (!File::isDirectory($directory)) {
                 File::makeDirectory($directory, 0755, true);
@@ -896,9 +940,10 @@ class InventoryApiController extends Controller
         }
         // In local development Firebase role lookup is intentionally skipped,
         // so use the POS's explicit walk-in flag there. On hosted requests,
-        // only a verified farm_operator account can create walk-in orders.
+        // only verified farm_operator and subscriber accounts can create walk-in orders.
         $isWalkIn = $request->input('order_source') === 'walk_in' &&
-            ($auth['role'] === 'farm_operator' || !empty($auth['local_dev']));
+            (in_array($auth['role'], ['farm_operator', 'subscriber'], true) ||
+                !empty($auth['local_dev']));
         $orderSource = $isWalkIn ? 'walk_in' : 'online';
         if ($orderSource === 'walk_in' && $request->input('fulfillment') !== 'pickup') {
             return $this->json(['message' => 'Walk-in orders must be recorded as pickup orders.'], 422);
@@ -951,7 +996,8 @@ class InventoryApiController extends Controller
                 $orderedAt,
                 $timestamp,
                 $orderSource,
-                $reservationService
+                $reservationService,
+                $auth
             ) {
                 DB::statement(
                     'INSERT IGNORE INTO botkeeping_order_daily_sequences '
@@ -1009,6 +1055,15 @@ class InventoryApiController extends Controller
                         : null;
                 }
                 $dbOrderId = DB::table('botkeeping_orders')->insertGetId($orderData);
+                (new \App\Services\OrderConversationService())->recordStatusTransition(
+                    $request->input('firestore_order_id'),
+                    $orderSource,
+                    '',
+                    $orderData['status'],
+                    $request->input('customer_uid'),
+                    null,
+                    $auth['uid']
+                );
 
                 foreach ($items as $item) {
                     $quantity = (int) $item['quantity'];
@@ -1089,7 +1144,8 @@ class InventoryApiController extends Controller
 
         $query = DB::table('botkeeping_orders');
         if ($auth['role'] === 'customer' ||
-            ($auth['role'] === 'subscriber' && $request->query('scope') !== 'operator')) {
+            ($auth['role'] === 'subscriber' && $request->query('scope') !== 'operator') ||
+            (!empty($auth['local_dev']) && $request->query('scope') === 'mine')) {
             $query->where('customer_uid', $auth['uid']);
         } elseif ($auth['role'] === 'farm_operator') {
             if ($request->query('scope') === 'mine') {
@@ -1100,7 +1156,7 @@ class InventoryApiController extends Controller
                 'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
                 'payment_received', 'delivery_fee_requested',
                 'delivery_payment_submitted', 'delivery_payment_received',
-                'out_for_delivery',
+                'out_for_delivery', 'delivered',
             ]);
         }
 
@@ -1114,6 +1170,29 @@ class InventoryApiController extends Controller
         if (Schema::hasTable('inventory_order_deductions') && !empty($ids)) {
             $deducted = DB::table('inventory_order_deductions')
                 ->whereIn('order_id', $ids)->distinct()->pluck('order_id');
+        }
+        $unreadByOrder = [];
+        if (Schema::hasTable('botkeeping_order_messages') &&
+            Schema::hasColumn('botkeeping_order_messages', 'read_at') && !empty($ids)) {
+            $canSeeUnassignedMessages = in_array($auth['role'], ['farm_operator'], true) ||
+                ($auth['role'] === 'subscriber' && $request->query('scope') === 'operator') ||
+                (!empty($auth['local_dev']) && $request->query('scope') !== 'mine');
+            foreach (DB::table('botkeeping_order_messages')
+                ->whereIn('order_id', $ids)
+                ->where(function ($query) use ($auth, $canSeeUnassignedMessages) {
+                    $query->where('recipient_uid', $auth['uid']);
+                    if ($canSeeUnassignedMessages) {
+                        $query->orWhere(function ($unassigned) use ($auth) {
+                            $unassigned->whereNull('recipient_uid')
+                                ->where('sender_uid', '!=', $auth['uid']);
+                        });
+                    }
+                })
+                ->whereNull('read_at')
+                ->select('order_id', DB::raw('COUNT(*) as unread_count'))
+                ->groupBy('order_id')->get() as $unreadRow) {
+                $unreadByOrder[$unreadRow->order_id] = (int) $unreadRow->unread_count;
+            }
         }
 
         $data = [];
@@ -1167,6 +1246,10 @@ class InventoryApiController extends Controller
                 'createdAt' => $order->created_at,
                 'updatedAt' => $order->updated_at,
                 'operatorName' => isset($order->operator_name) ? $order->operator_name : '',
+                'approvedByUid' => isset($order->approved_by_uid) ? $order->approved_by_uid : '',
+                'unreadCount' => isset($unreadByOrder[$order->firestore_order_id])
+                    ? $unreadByOrder[$order->firestore_order_id]
+                    : 0,
                 'operatorNote' => isset($order->operator_note) ? $order->operator_note : '',
                 'itemPhotoUrl' => isset($order->item_photo_url) ? $order->item_photo_url : '',
                 'paymentProofUrl' => isset($order->payment_proof_url) ? $order->payment_proof_url : '',
@@ -1187,6 +1270,275 @@ class InventoryApiController extends Controller
             ];
         }
 
+        return $this->json(['data' => $data]);
+    }
+
+    /** Read the text conversation attached to one order. */
+    public function orderMessages(Request $request, $orderId)
+    {
+        $context = $this->orderChatContext($request, $orderId);
+        if (isset($context['response'])) return $context['response'];
+        if (!Schema::hasTable('botkeeping_order_messages')) {
+            return $this->json(['message' => 'Order conversations are not configured yet. Apply the latest order chat migration.'], 409);
+        }
+
+        $afterId = max(0, (int) $request->query('after_id', 0));
+        $query = DB::table('botkeeping_order_messages')->where('order_id', $orderId);
+        if ($afterId > 0) {
+            $rows = $query->where('id', '>', $afterId)->orderBy('id', 'asc')->take(101)->get();
+            $hasMore = count($rows) > 100;
+            $rows = array_slice(is_array($rows) ? $rows : $rows->all(), 0, 100);
+        } else {
+            $rows = $query->orderBy('id', 'desc')->take(101)->get();
+            $hasMore = count($rows) > 100;
+            $rows = array_slice(is_array($rows) ? $rows : $rows->all(), 0, 100);
+            $rows = array_reverse($rows);
+        }
+
+        $messages = [];
+        foreach ($rows as $row) {
+            $messages[] = [
+                'id' => (int) $row->id,
+                'sender_uid' => (string) $row->sender_uid,
+                'sender_name' => (string) $row->sender_name,
+                'body' => (string) $row->body,
+                'created_at' => $row->created_at,
+            ];
+        }
+        if (empty($context['read_only_viewer']) &&
+            Schema::hasColumn('botkeeping_order_messages', 'read_at') &&
+            !empty($messages)) {
+            $lastVisibleId = (int) $messages[count($messages) - 1]['id'];
+            DB::table('botkeeping_order_messages')
+                ->where('order_id', $orderId)
+                ->where('recipient_uid', $context['auth']['uid'])
+                ->whereNull('read_at')
+                ->where('id', '<=', $lastVisibleId)
+                ->update([
+                    'read_at' => date('Y-m-d H:i:s'),
+                    'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+        }
+        $auth = $context['auth'];
+        $order = $context['order'];
+        $isOwner = (string) $order->customer_uid === (string) $auth['uid'];
+        $isApprover = empty($context['read_only_viewer']) && !empty($order->approved_by_uid) &&
+            (string) $order->approved_by_uid === (string) $auth['uid'] &&
+            (in_array($auth['role'], ['farm_operator', 'subscriber'], true) ||
+                !empty($auth['local_dev']));
+        $activeStatuses = [
+            'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+            'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
+            'delivery_payment_received', 'out_for_delivery',
+        ];
+        $isSelfApproved = !empty($order->approved_by_uid) &&
+            (string) $order->approved_by_uid === (string) $order->customer_uid;
+        $canSend = empty($context['read_only_viewer']) &&
+            in_array($order->status, $activeStatuses, true) &&
+            ($isOwner || $isApprover) &&
+            ($order->status === 'submitted' || !empty($order->approved_by_uid)) &&
+            !$isSelfApproved;
+        return $this->json([
+            'data' => $messages,
+            'has_more' => $hasMore,
+            'can_send' => $canSend,
+            'is_approver' => $isApprover,
+            'order_status' => $order->status,
+            'last_id' => empty($messages) ? $afterId : (int) end($messages)['id'],
+        ]);
+    }
+
+    /** Store a plain-text message for the customer and assigned approver only. */
+    public function sendOrderMessage(Request $request, $orderId)
+    {
+        $context = $this->orderChatContext($request, $orderId);
+        if (isset($context['response'])) return $context['response'];
+        if (!Schema::hasTable('botkeeping_order_messages')) {
+            return $this->json(['message' => 'Order conversations are not configured yet. Apply the latest order chat migration.'], 409);
+        }
+        $validator = Validator::make($request->all(), [
+            'message' => 'required|string|max:2000',
+        ]);
+        if ($validator->fails()) {
+            return $this->json(['message' => 'Enter a message up to 2,000 characters.', 'errors' => $validator->errors()], 422);
+        }
+
+        $auth = $context['auth'];
+        $body = trim((string) $request->input('message'));
+        if (!empty($context['read_only_viewer'])) {
+            return $this->json(['message' => 'Supervisor conversation access is read-only.'], 403);
+        }
+        if ($body === '') return $this->json(['message' => 'Enter a message before sending.'], 422);
+        $saved = null;
+        try {
+            DB::transaction(function () use ($orderId, $auth, $body, &$saved) {
+                $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->lockForUpdate()->first();
+                if (!$order) throw new \RuntimeException('Order not found.');
+                $isOwner = (string) $order->customer_uid === (string) $auth['uid'];
+                $isApprover = !empty($order->approved_by_uid) &&
+                    (string) $order->approved_by_uid === (string) $auth['uid'];
+                $activeStatuses = [
+                    'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+                    'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
+                    'delivery_payment_received', 'out_for_delivery',
+                ];
+                if (!in_array($order->status, $activeStatuses, true) ||
+                    (!$isOwner && !$isApprover) ||
+                    ($isApprover && !in_array($auth['role'], ['farm_operator', 'subscriber'], true) &&
+                        empty($auth['local_dev']))) {
+                    throw new \RuntimeException('Messaging is available to the customer and assigned approver while the order is active.');
+                }
+                if (!empty($order->approved_by_uid) &&
+                    (string) $order->approved_by_uid === (string) $order->customer_uid) {
+                    throw new \RuntimeException('The customer and approver must be different accounts to use this conversation.');
+                }
+                if ($order->status !== 'submitted' && empty($order->approved_by_uid)) {
+                    throw new \RuntimeException('The assigned approver is not available for this order.');
+                }
+                $recipientUid = $isOwner ? ($order->approved_by_uid ?: null) : $order->customer_uid;
+                $name = trim((string) (isset($auth['name']) ? $auth['name'] : ''));
+                if ($name === '') $name = $isOwner ? $order->customer_name : (isset($order->approved_by_name) ? $order->approved_by_name : 'Farm operator');
+                $now = date('Y-m-d H:i:s');
+                $saved = [
+                    'id' => DB::table('botkeeping_order_messages')->insertGetId([
+                        'order_id' => $orderId,
+                        'sender_uid' => $auth['uid'],
+                        'recipient_uid' => $recipientUid,
+                        'sender_name' => substr($name, 0, 255),
+                        'body' => $body,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]),
+                    'sender_uid' => $auth['uid'],
+                    'sender_name' => $name,
+                    'body' => $body,
+                    'created_at' => $now,
+                ];
+            });
+        } catch (\RuntimeException $error) {
+            return $this->json(['message' => $error->getMessage()], 409);
+        }
+        return $this->json(['data' => $saved], 201);
+    }
+
+    private function orderChatContext(Request $request, $orderId)
+    {
+        if (!Schema::hasTable('botkeeping_orders') ||
+            !Schema::hasColumn('botkeeping_orders', 'approved_by_uid')) {
+            return ['response' => $this->json(['message' => 'Order conversations are not configured yet. Apply the latest order chat migration.'], 409)];
+        }
+        $auth = $this->firebaseAdmin($request, [
+            'customer', 'subscriber', 'farm_operator', 'branch_manager', 'admin',
+        ]);
+        if ($auth['status'] !== 200 || empty($auth['uid'])) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return ['response' => $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status)];
+        }
+        $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->first();
+        if (!$order || (isset($order->order_source) && $order->order_source === 'walk_in')) {
+            return ['response' => $this->json(['message' => 'This order conversation is not available.'], 404)];
+        }
+        $role = isset($auth['role']) ? $auth['role'] : '';
+        $isOwner = (string) $order->customer_uid === (string) $auth['uid'] &&
+            (in_array($role, ['customer', 'subscriber', 'farm_operator'], true) ||
+                !empty($auth['local_dev']));
+
+        // Opening a submitted order chat assigns its future approval to this
+        // operator. The customer and the eventual approver remain the only
+        // participants, even when several operators can view pending orders.
+        $localAdminViewer = !empty($auth['local_dev']) &&
+            $request->query('viewer') === 'admin';
+        $localBranchManagerViewer = !empty($auth['local_dev']) &&
+            $request->query('viewer') === 'branch_manager';
+        $canClaimConversation = !$localAdminViewer && !$localBranchManagerViewer &&
+            $order->status === 'submitted' && !$isOwner &&
+            (in_array($role, ['farm_operator', 'subscriber'], true) ||
+                !empty($auth['local_dev']));
+        if ($canClaimConversation && empty($order->approved_by_uid)) {
+            DB::transaction(function () use ($orderId, $auth) {
+                $lockedOrder = DB::table('botkeeping_orders')
+                    ->where('firestore_order_id', $orderId)
+                    ->lockForUpdate()
+                    ->first();
+                if ($lockedOrder && $lockedOrder->status === 'submitted' &&
+                    empty($lockedOrder->approved_by_uid)) {
+                    $name = trim((string) (isset($auth['name']) ? $auth['name'] : ''));
+                    DB::table('botkeeping_orders')
+                        ->where('firestore_order_id', $orderId)
+                        ->update([
+                            'approved_by_uid' => $auth['uid'],
+                            'approved_by_name' => $name !== '' ? substr($name, 0, 255) : 'Farm operator',
+                            'updated_at' => date('Y-m-d H:i:s'),
+                        ]);
+                    if (Schema::hasTable('botkeeping_order_messages')) {
+                        DB::table('botkeeping_order_messages')
+                            ->where('order_id', $orderId)
+                            ->whereNull('recipient_uid')
+                            ->update([
+                                'recipient_uid' => $auth['uid'],
+                                'updated_at' => date('Y-m-d H:i:s'),
+                            ]);
+                    }
+                }
+            });
+            $order = DB::table('botkeeping_orders')
+                ->where('firestore_order_id', $orderId)
+                ->first();
+        }
+
+        $isApprover = !empty($order->approved_by_uid) &&
+            (string) $order->approved_by_uid === (string) $auth['uid'] &&
+            (in_array($role, ['farm_operator', 'subscriber'], true) ||
+                !empty($auth['local_dev']));
+        $adminVisibleStatuses = [
+            'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+            'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
+            'delivery_payment_received', 'out_for_delivery', 'delivered',
+        ];
+        $isAdminViewer = ($role === 'admin' || $localAdminViewer) &&
+            in_array($order->status, $adminVisibleStatuses, true);
+        $isBranchManagerViewer = ($role === 'branch_manager' || $localBranchManagerViewer) &&
+            in_array($order->status, $adminVisibleStatuses, true);
+        $isSupervisor = $isAdminViewer || $isBranchManagerViewer;
+        if (!$isOwner && !$isApprover && !$isSupervisor) {
+            return ['response' => $this->json(['message' => 'This order conversation is not available to your account.'], 403)];
+        }
+        return [
+            'auth' => $auth,
+            'order' => $order,
+            'admin_viewer' => $isAdminViewer,
+            'read_only_viewer' => $isSupervisor,
+        ];
+    }
+
+    /** Return compact pending-order data for staff alert polling. */
+    public function pendingOrders(Request $request)
+    {
+        $auth = $this->firebaseAdmin($request, [
+            'admin', 'subscriber', 'farm_operator', 'branch_manager',
+        ]);
+        if ($auth['status'] !== 200) {
+            $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
+            return $this->json([
+                'message' => isset($auth['message']) ? $auth['message'] : 'Sign in to view pending orders.',
+            ], $status);
+        }
+
+        if (!Schema::hasTable('botkeeping_orders')) {
+            return $this->json(['data' => []]);
+        }
+        $orders = DB::table('botkeeping_orders')
+            ->where('status', 'submitted')
+            ->orderBy('ordered_at', 'asc')
+            ->get(['firestore_order_id', 'order_number']);
+        $data = [];
+        foreach ($orders as $order) {
+            $data[] = [
+                'id' => (string) $order->firestore_order_id,
+                'orderNumber' => (int) $order->order_number,
+                'status' => 'submitted',
+            ];
+        }
         return $this->json(['data' => $data]);
     }
 
@@ -1311,6 +1663,7 @@ class InventoryApiController extends Controller
                 $subscriberEditableStatuses,
                 $hasPricingChanges,
                 $hasItemChanges,
+                $auth,
             ) {
                 $order = DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)
@@ -1533,6 +1886,17 @@ class InventoryApiController extends Controller
                     }
                 }
                 DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update($updates);
+                if (isset($updates['status']) && $updates['status'] !== $order->status) {
+                    (new \App\Services\OrderConversationService())->recordStatusTransition(
+                        $orderId,
+                        isset($order->order_source) ? $order->order_source : 'online',
+                        $order->status,
+                        $updates['status'],
+                        $order->customer_uid,
+                        isset($order->approved_by_uid) ? $order->approved_by_uid : null,
+                        $auth['uid']
+                    );
+                }
 
                 $effectiveStatus = isset($updates['status']) ? $updates['status'] : $order->status;
                 if ($hasItemChanges && in_array($effectiveStatus, [
@@ -1867,11 +2231,38 @@ class InventoryApiController extends Controller
             $updates['cancellation_note'] = trim((string) $request->input('cancellation_note', ''));
         }
         try {
-            DB::transaction(function () use ($orderId, $orderStatus, $updates) {
+            DB::transaction(function () use ($orderId, $orderStatus, $updates, $auth, $role) {
                 $lockedOrder = DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)->lockForUpdate()->first();
                 if (!$lockedOrder) {
                     throw new \RuntimeException('This order no longer exists.');
+                }
+                if ($orderStatus === 'approved' &&
+                    Schema::hasColumn('botkeeping_orders', 'approved_by_uid') &&
+                    !empty($lockedOrder->approved_by_uid) &&
+                    (string) $lockedOrder->approved_by_uid !== (string) $auth['uid']) {
+                    throw new \RuntimeException('This order conversation is assigned to another operator. Ask them to approve or release the order first.');
+                }
+                $orderUpdates = $updates;
+                if ($orderStatus === 'approved' &&
+                    in_array($role, ['farm_operator', 'subscriber'], true) &&
+                    empty($lockedOrder->approved_by_uid) &&
+                    Schema::hasColumn('botkeeping_orders', 'approved_by_uid')) {
+                    $orderUpdates['approved_by_uid'] = $auth['uid'];
+                    if (Schema::hasColumn('botkeeping_orders', 'approved_by_name')) {
+                        $orderUpdates['approved_by_name'] = trim((string) (isset($auth['name']) ? $auth['name'] : 'Farm operator'));
+                    }
+                }
+                if ($orderStatus === 'approved' &&
+                    Schema::hasColumn('botkeeping_orders', 'approved_by_uid') &&
+                    Schema::hasTable('botkeeping_order_messages')) {
+                    $approverUid = !empty($lockedOrder->approved_by_uid)
+                        ? $lockedOrder->approved_by_uid
+                        : $auth['uid'];
+                    DB::table('botkeeping_order_messages')
+                        ->where('order_id', $orderId)
+                        ->whereNull('recipient_uid')
+                        ->update(['recipient_uid' => $approverUid, 'updated_at' => date('Y-m-d H:i:s')]);
                 }
                 $reservations = new \App\Services\OrderInventoryReservationService();
                 if (in_array($orderStatus, ['rejected', 'cancelled'], true)) {
@@ -1883,7 +2274,21 @@ class InventoryApiController extends Controller
                 ], true)) {
                     $reservations->reserve($orderId);
                 }
-                DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update($updates);
+                DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update($orderUpdates);
+                if ((string) $lockedOrder->status !== (string) $orderStatus) {
+                    $approverUid = isset($orderUpdates['approved_by_uid'])
+                        ? $orderUpdates['approved_by_uid']
+                        : (isset($lockedOrder->approved_by_uid) ? $lockedOrder->approved_by_uid : null);
+                    (new \App\Services\OrderConversationService())->recordStatusTransition(
+                        $orderId,
+                        isset($lockedOrder->order_source) ? $lockedOrder->order_source : 'online',
+                        $lockedOrder->status,
+                        $orderStatus,
+                        $lockedOrder->customer_uid,
+                        $approverUid,
+                        $auth['uid']
+                    );
+                }
             });
         } catch (\RuntimeException $error) {
             return $this->json(['message' => $error->getMessage()], 409);
@@ -1931,15 +2336,27 @@ class InventoryApiController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($orderId) {
+            DB::transaction(function () use ($orderId, $auth) {
                 $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->lockForUpdate()->first();
                 if (!$order || !in_array($order->status, ['out_for_delivery', 'delivered'], true)) {
                     throw new \RuntimeException('The order is no longer awaiting delivery confirmation.');
                 }
                 (new \App\Services\OrderInventoryReservationService())->finalize($orderId);
-                DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
-                    'status' => 'delivered', 'delivered_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
-                ]);
+                if ($order->status !== 'delivered') {
+                    $now = date('Y-m-d H:i:s');
+                    DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->update([
+                        'status' => 'delivered', 'delivered_at' => $now, 'updated_at' => $now,
+                    ]);
+                    (new \App\Services\OrderConversationService())->recordStatusTransition(
+                        $orderId,
+                        isset($order->order_source) ? $order->order_source : 'online',
+                        $order->status,
+                        'delivered',
+                        $order->customer_uid,
+                        isset($order->approved_by_uid) ? $order->approved_by_uid : null,
+                        $auth['uid']
+                    );
+                }
             });
         } catch (\RuntimeException $error) {
             return $this->json(['message' => $error->getMessage()], 409);
@@ -2392,7 +2809,7 @@ class InventoryApiController extends Controller
             return $this->json(['message' => 'Stock request table is missing. Run php artisan migrate in Botkeeping.'], 409);
         }
 
-        $auth = $this->firebaseAdmin($request, ['admin', 'branch_manager', 'farm_operator']);
+        $auth = $this->firebaseAdmin($request, ['admin', 'branch_manager', 'farm_operator', 'subscriber']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);
@@ -2412,7 +2829,7 @@ class InventoryApiController extends Controller
             )
             ->orderBy('sr.created_at', 'desc');
 
-        if (isset($auth['role']) && $auth['role'] === 'farm_operator' && empty($auth['local_dev'])) {
+        if (in_array($auth['role'], ['farm_operator', 'subscriber'], true) && empty($auth['local_dev'])) {
             $query->where('sr.requested_by_uid', (string) $auth['uid']);
         }
 
@@ -2459,7 +2876,7 @@ class InventoryApiController extends Controller
             return $this->json(['message' => 'Product variant tables are missing. Run the Botkeeping database migrations.'], 409);
         }
 
-        $auth = $this->firebaseAdmin($request, ['farm_operator']);
+        $auth = $this->firebaseAdmin($request, ['farm_operator', 'subscriber']);
         if ($auth['status'] !== 200) {
             $status = in_array($auth['status'], [401, 403]) ? $auth['status'] : 503;
             return $this->json(['message' => isset($auth['message']) ? $auth['message'] : 'Could not verify your account.'], $status);

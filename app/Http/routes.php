@@ -151,7 +151,27 @@ Route::options('api/v1/orders', function () {
         ->header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
 });
 Route::get('api/v1/orders', 'Api\\InventoryApiController@listOrders')
+    ->middleware('throttle:600,1');
+Route::options('api/v1/orders/pending', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+});
+Route::get('api/v1/orders/pending', 'Api\\InventoryApiController@pendingOrders')
+    ->middleware('throttle:600,1');
+Route::options('api/v1/orders/{orderId}/messages', function ($orderId) {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type')
+        ->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+})->where('orderId', '[A-Za-z0-9_-]{1,64}');
+Route::get('api/v1/orders/{orderId}/messages', 'Api\\InventoryApiController@orderMessages')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
     ->middleware('throttle:180,1');
+Route::post('api/v1/orders/{orderId}/messages', 'Api\\InventoryApiController@sendOrderMessage')
+    ->where('orderId', '[A-Za-z0-9_-]{1,64}')
+    ->middleware('throttle:60,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}', function ($orderId) {
@@ -337,7 +357,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('bigbyte-app/order-history/{orderId}', 'BigbyteAppController@showOrder')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::get('bigbyte-app/order-history/{orderId}/photo/{kind}', 'BigbyteAppController@orderPhoto')
-        ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'payment|delivery_quote|delivery_payment']);
+        ->where(['orderId' => '[A-Za-z0-9_-]{1,64}', 'kind' => 'item|payment|delivery_quote|delivery_payment']);
     Route::post('bigbyte-app/order-history/{orderId}/price-override', 'BigbyteAppController@overrideOrderPrice')
         ->where('orderId', '[A-Za-z0-9_-]{1,64}');
     Route::post('bigbyte-app/order-history/{orderId}/cancel', 'BigbyteAppController@cancelOrder')

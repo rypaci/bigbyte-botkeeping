@@ -439,8 +439,9 @@ being recorded. Record it rather than editing the migration.
 
 ### Bigbyte App — Stock Requests
 
-`bigbyte-app/stock-requests` lists farm-operator stock requests and lets an admin override
-the quantity, batch code, expiry date, and batch note before approval or rejection.
+`bigbyte-app/stock-requests` lists farm-operator and subscriber stock requests
+and lets an admin override the quantity, batch code, expiry date, and batch note
+before approval or rejection.
 Overrides record the admin, timestamp, and before/after values. Approving adds the saved
 quantity to Botkeeping inventory and creates a `product_batches` row; rejecting just flips
 the request status. The Smart Water Monitoring admin inventory screen uses the same API

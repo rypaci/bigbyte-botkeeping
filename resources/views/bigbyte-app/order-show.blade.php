@@ -166,9 +166,9 @@
 
                 @if($status === 'item_photo_sent' && empty($order->payment_proof_url))
                     <div class="alert alert-info"><i class="fa fa-clock-o"></i> {{ $isCashPickup ? 'Cash is due at pickup.' : 'Waiting for customer payment proof.' }}</div>
-                @elseif($status === 'payment_submitted' && empty($order->payment_proof_url))
+                @elseif(!$isCashPickup && $status === 'payment_submitted' && empty($order->payment_proof_url))
                     <div class="alert alert-info"><i class="fa fa-clock-o"></i> Payment submitted. Waiting for confirmation.</div>
-                @elseif(!in_array($status, ['submitted', 'approved'], true))
+                @elseif(!$isCashPickup && !in_array($status, ['submitted', 'approved'], true))
                     <h4>{{ isset($order->order_source) && $order->order_source === 'walk_in' ? 'Walk-in payment proof' : 'Customer payment proof' }}</h4>
                     <div style="width: 100%; max-width: 540px; min-height: 160px; margin-bottom: 12px; padding: 6px; border: 1px solid #d2d6de; border-radius: 10px; background: #f4f7fa;">
                         @if(!empty($order->payment_proof_url))
@@ -224,6 +224,21 @@
                             <i class="fa fa-check"></i> Confirm Maxim delivery payment
                         </button>
                     @endif
+                @endif
+
+                @if(!empty($canViewCompletedConversation))
+                    <h4>Order conversation</h4>
+                    <div class="well well-sm" style="max-height: 420px; overflow-y: auto;">
+                        @forelse($completedOrderMessages as $message)
+                            <div style="padding: 8px 10px; margin-bottom: 8px; background: #fff; border: 1px solid #d2d6de; border-radius: 6px;">
+                                <strong>{{ $message->sender_name }}</strong>
+                                <span class="text-muted pull-right">{{ \Carbon\Carbon::parse($message->created_at)->format('M j, Y g:i A') }}</span>
+                                <div style="white-space: pre-wrap; margin-top: 4px;">{{ $message->body }}</div>
+                            </div>
+                        @empty
+                            <p class="text-muted" style="margin: 0;">No messages were sent for this order.</p>
+                        @endforelse
+                    </div>
                 @endif
 
                 <h4>Items</h4>
