@@ -1,4 +1,9 @@
-{{-- */ $expiry_notices = \App\ProductBatch::expiringNotices(); /* --}}
+{{-- */
+    // The popup lists only batches that are about to expire; expired batches are left out.
+    $expiry_notices = array_values(array_filter(\App\ProductBatch::expiringNotices(), function ($notice) {
+        return $notice['status'] !== 'Expired';
+    }));
+/* --}}
 @if (count($expiry_notices) > 0)
 <div class="modal fade" id="expiryModal" tabindex="-1" role="dialog" aria-labelledby="expiryModalLabel">
     <div class="modal-dialog modal-lg" role="document">
@@ -8,7 +13,7 @@
                 <h4 class="modal-title" id="expiryModalLabel"><i class="fa fa-exclamation-triangle"></i> Expiry Warning</h4>
             </div>
             <div class="modal-body">
-                <p>{{ count($expiry_notices) }} batch(es) are expired or will expire within {{ \App\ProductBatch::EXPIRY_WARNING_MONTHS }} months.</p>
+                <p>{{ count($expiry_notices) }} batch(es) will expire within {{ \App\ProductBatch::EXPIRY_WARNING_MONTHS }} months.</p>
                 <div class="table-responsive">
                     <table class="table table-hover table-condensed">
                         <tr>
