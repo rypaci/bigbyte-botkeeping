@@ -42,12 +42,22 @@
                             @else
                             <h3>Date Range Result: {{ date('F d, Y', strtotime($startDate)) }} to {{date('F d, Y', strtotime($endDate))}}</h3>
                             @endif
+                            {{-- */
+                                $selectedProductNames = [];
+                                foreach ((array) $productId as $selectedId) {
+                                    if (isset($products[$selectedId])) $selectedProductNames[] = $products[$selectedId];
+                                }
+                            /* --}}
+                            <p class="product-filter-result">
+                                <strong>Products:</strong>
+                                {{ empty($selectedProductNames) ? 'All Products' : implode(', ', $selectedProductNames) }}
+                            </p>
                         </div>
                     </div>
                 </div>
                 <div class="col-md-7 col-sm-12 dateRange">
                     {!! Form::open(array('url' => 'point-of-sale/search-date-range','method'=>'GET')) !!}
-                        <span id="product_filter">{!! Form::select('product_id', $products, $productId, ['class' => 'form-control product-filter-select']) !!}</span>
+                        <span id="product_filter">{!! Form::select('product_id[]', $products, $productId, ['class' => 'form-control product-filter-select', 'multiple' => 'multiple']) !!}</span>
                         <span id="date_range"><input type="text" name="date_range" class="form-control date-range-search" placeholder="Date Range"></span>
                         <button Class="btn btn-primary btn-search-date">
                             <i class="fa fa-search"></i> <span>SEARCH</span>
@@ -255,6 +265,8 @@
 @section('footer_script_preload')
 <script type="text/javascript" src="https://cdn.jsdelivr.net/momentjs/latest/moment.min.js"></script>
 <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/daterangepicker/daterangepicker.min.js"></script>
+<link href="//cdnjs.cloudflare.com/ajax/libs/select2/4.0.3/css/select2.min.css" rel="stylesheet" type="text/css" />
+<script src="//cdnjs.cloudflare.com/ajax/libs/select2/4.0.3/js/select2.min.js"></script>
 @endsection
 
 @section('footer_script')
@@ -294,13 +306,59 @@
         display: inline-block!important;
         vertical-align: middle;
         cursor: default;
-        font-size: 18px;
+        font-size: 14px;
+        height: 40px;
     }
     .product-filter-select{
         max-width: 220px;
         display: inline-block!important;
         vertical-align: middle;
         margin-right: 10px;
+    }
+    .dateRange-result p.product-filter-result{
+        margin: 4px 0 0;
+        font-size: 16px;
+        color: #5a6f8f;
+    }
+    /* Multi-select product filter (Select2) */
+    #product_filter{
+        display: inline-block;
+        vertical-align: middle;
+        margin-right: 10px;
+        width: 280px;
+    }
+    #product_filter .select2-container{
+        width: 100%!important;
+        font-size: 14px;
+    }
+    #product_filter .select2-container--default .select2-selection--multiple{
+        min-height: 40px;
+        max-height: 80px;
+        overflow-y: auto;
+        border-color: #d2d6de;
+        border-radius: 0;
+        /* Padding lives on the box itself so it survives Select2 redrawing its inner list */
+        padding: 0 0 0 10px!important;
+        text-align: left;
+    }
+    #product_filter .select2-container--default .select2-selection--multiple .select2-selection__choice{
+        background-color: #3c8dbc;
+        border-color: #367fa9;
+        color: #fff;
+        margin-top: 6px;
+    }
+    #product_filter .select2-container--default .select2-selection--multiple .select2-selection__choice__remove{
+        color: #fff;
+        margin-right: 4px;
+    }
+    #product_filter .select2-container--default .select2-selection--multiple .select2-selection__rendered{
+        padding: 0 2px!important;
+        text-align: left;
+    }
+    #product_filter .select2-search--inline .select2-search__field{
+        margin-top: 8px;
+        padding-left: 0!important;
+        text-align: left;
     }
     .daterangepicker.ltr .ranges {
         float: right!important;
@@ -394,7 +452,15 @@
         }
     }, cb);
     cb(start, end);
-    
+
+    // Multi-select product filter; leaving it empty means all products.
+    $('.product-filter-select').select2({
+        placeholder: 'All Products',
+        allowClear: true,
+        closeOnSelect: false,
+        width: '100%'
+    });
+
     // Popup script code
     $(document).ready(function(){
         
