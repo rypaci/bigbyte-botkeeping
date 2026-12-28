@@ -1241,21 +1241,39 @@ class InventoryApiController extends Controller
         }
 
         $query = DB::table('botkeeping_orders');
-        if ($auth['role'] === 'customer' ||
-            ($auth['role'] === 'subscriber' && $request->query('scope') !== 'operator') ||
-            (!empty($auth['local_dev']) && $request->query('scope') === 'mine')) {
+        $scope = $request->query('scope');
+        $activeStatuses = [
+            'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+            'payment_received', 'delivery_fee_requested',
+            'delivery_payment_submitted', 'delivery_payment_received',
+            'out_for_delivery', 'delivered',
+        ];
+        if ($scope === 'messaging') {
+            // Orders the account actually has a conversation on: customers see
+            // their own; farm operators/subscribers see their own plus orders
+            // they are the assigned approver of; branch managers see active
+            // orders (read-only); admins see all. Unassigned orders are excluded
+            // so no outsider is exposed to a conversation they are not part of.
+            if ($auth['role'] === 'branch_manager') {
+                $query->whereIn('status', $activeStatuses);
+            } elseif ($auth['role'] !== 'admin') {
+                $query->where(function ($q) use ($auth) {
+                    $q->where('customer_uid', $auth['uid']);
+                    if (in_array($auth['role'], ['farm_operator', 'subscriber'], true)) {
+                        $q->orWhere('approved_by_uid', $auth['uid']);
+                    }
+                });
+            }
+        } elseif ($auth['role'] === 'customer' ||
+            ($auth['role'] === 'subscriber' && $scope !== 'operator') ||
+            (!empty($auth['local_dev']) && $scope === 'mine')) {
             $query->where('customer_uid', $auth['uid']);
         } elseif ($auth['role'] === 'farm_operator') {
-            if ($request->query('scope') === 'mine') {
+            if ($scope === 'mine') {
                 $query->where('customer_uid', $auth['uid']);
             }
         } elseif ($auth['role'] === 'branch_manager') {
-            $query->whereIn('status', [
-                'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
-                'payment_received', 'delivery_fee_requested',
-                'delivery_payment_submitted', 'delivery_payment_received',
-                'out_for_delivery', 'delivered',
-            ]);
+            $query->whereIn('status', $activeStatuses);
         }
 
         $orders = $query->orderBy('ordered_at', 'desc')->get();
@@ -1290,6 +1308,15 @@ class InventoryApiController extends Controller
                 ->select('order_id', DB::raw('COUNT(*) as unread_count'))
                 ->groupBy('order_id')->get() as $unreadRow) {
                 $unreadByOrder[$unreadRow->order_id] = (int) $unreadRow->unread_count;
+            }
+        }
+        $messageByOrder = [];
+        if (Schema::hasTable('botkeeping_order_messages') && !empty($ids)) {
+            foreach (DB::table('botkeeping_order_messages')
+                ->whereIn('order_id', $ids)
+                ->select('order_id', DB::raw('COUNT(*) as message_count'))
+                ->groupBy('order_id')->get() as $messageRow) {
+                $messageByOrder[$messageRow->order_id] = (int) $messageRow->message_count;
             }
         }
 
@@ -1347,6 +1374,9 @@ class InventoryApiController extends Controller
                 'approvedByUid' => isset($order->approved_by_uid) ? $order->approved_by_uid : '',
                 'unreadCount' => isset($unreadByOrder[$order->firestore_order_id])
                     ? $unreadByOrder[$order->firestore_order_id]
+                    : 0,
+                'messageCount' => isset($messageByOrder[$order->firestore_order_id])
+                    ? $messageByOrder[$order->firestore_order_id]
                     : 0,
                 'operatorNote' => isset($order->operator_note) ? $order->operator_note : '',
                 'itemPhotoUrl' => isset($order->item_photo_url) ? $order->item_photo_url : '',
