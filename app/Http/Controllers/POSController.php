@@ -46,18 +46,94 @@ class POSController extends Controller
                 ->groupBy('products.id', 'products.name', 'products.sr_priority');
         }
         $products = $query->orderBy('products.name')->get();
-        $options = ['' => 'All Products'];
+
+        // Size variants are listed right after their product, keyed "v<variant id>".
+        $variantsByProduct = [];
+        if (count($products) && $this->dashboardVariantFilterReady()) {
+            $productIds = [];
+            foreach ($products as $product) $productIds[] = $product->id;
+            $variants = DB::table('product_variants')->whereIn('product_id', $productIds)
+                ->orderBy('variant_name')->get(['id', 'product_id', 'variant_name']);
+            foreach ($variants as $variant) {
+                $variantsByProduct[$variant->product_id][] = $variant;
+            }
+        }
+
+        // No "All Products" entry: the filter is a multi-select, and selecting nothing means all products.
+        $options = [];
         foreach($products as $product){
             $options[$product->id] = empty($product->sr_priority) ? $product->name : $product->name.' - '.$product->sr_priority;
+            if (isset($variantsByProduct[$product->id])) {
+                foreach ($variantsByProduct[$product->id] as $variant) {
+                    $options['v' . $variant->id] = $product->name . ' - ' . $variant->variant_name;
+                }
+            }
         }
         return $options;
+    }
+
+    private function dashboardVariantFilterReady(){
+        return Schema::hasTable('product_variants') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id');
+    }
+
+    // Options chosen in the dashboard's multi-select product filter (product_id[]): product IDs
+    // ("129", all sizes included) and size variants ("v4"). Also accepts a single product_id
+    // from older links. An empty array means all products.
+    private function selectedFilterProductIds(Request $request){
+        $selected = [];
+        foreach ((array) $request->input('product_id', []) as $value) {
+            $value = trim((string) $value);
+            if (preg_match('/^v(\d+)$/', $value, $m) && (int) $m[1] > 0) {
+                $selected[] = 'v' . (int) $m[1];
+            } elseif (ctype_digit($value) && (int) $value > 0) {
+                $selected[] = (string) (int) $value;
+            }
+        }
+        return array_values(array_unique($selected));
+    }
+
+    // Splits the filter selection into product IDs and variant IDs.
+    private function splitFilterSelection(array $selected){
+        $products = [];
+        $variants = [];
+        foreach ($selected as $value) {
+            if ($value[0] === 'v') $variants[] = (int) substr($value, 1);
+            else $products[] = (int) $value;
+        }
+        return [$products, $variants];
+    }
+
+    // Where-clause for sold-item rows (p_o_s_soldstocks under $alias): the row's product is
+    // selected, or its size variant is.
+    private function soldItemFilter($alias, array $selected){
+        list($products, $variants) = $this->splitFilterSelection($selected);
+        if (!$this->dashboardVariantFilterReady()) $variants = [];
+        return function ($query) use ($alias, $products, $variants) {
+            if (empty($products) && empty($variants)) {
+                $query->whereRaw('1 = 0');
+                return;
+            }
+            if (!empty($products)) $query->whereIn($alias . '.product_id', $products);
+            if (!empty($variants)) $query->orWhereIn($alias . '.variant_id', $variants);
+        };
+    }
+
+    // Expenses are tracked per product only, so a selected size filters by its product's expenses.
+    private function expenseFilterProductIds(array $selected){
+        list($products, $variants) = $this->splitFilterSelection($selected);
+        if (!empty($variants) && Schema::hasTable('product_variants')) {
+            foreach (DB::table('product_variants')->whereIn('id', $variants)->pluck('product_id') as $productId) {
+                $products[] = (int) $productId;
+            }
+        }
+        return array_values(array_unique($products));
     }
 
     public function index(Request $request){
 
         $date = Carbon::parse($request->ShootDateTime)->timezone('Asia/Manila');
         $date_today = $date->format('Y-m-d');
-        $productId = $request->product_id;
+        $productId = $this->selectedFilterProductIds($request);
         // Expenses can only be attributed to a product through pos_expense_items;
         // without that table the filter has nothing to join to. See helpers.php.
         $filterExpensesByProduct = $productId && pos_expense_items_table_exists();
@@ -66,7 +142,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $total_non_tax_sales_today = $query
         ->where('pos_s.sales_date', $date_today)
@@ -75,7 +151,7 @@ class POSController extends Controller
         $expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->where('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $amount_expenses_today = $expensesQuery
         ->where('exp.date', $date_today)
@@ -111,7 +187,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $over_all_sales = $query
         ->whereRaw('MONTH(pos_s.sales_date) = ?',[$currentMonth])
@@ -121,7 +197,7 @@ class POSController extends Controller
         $over_all_no_OR_expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $over_all_no_OR_expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->where('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $over_all_no_OR_expenses = $over_all_no_OR_expensesQuery
         ->whereRaw('MONTH(exp.date) = ?',[$currentMonth])
@@ -163,7 +239,7 @@ class POSController extends Controller
         ->join('products as prod', 'poss.product_id','=','prod.id')
         ->select(DB::raw("poss.*, prod.name, prod.sr_priority, poss.id as pro_id, $sold_qty, $total_amount"));
         if ($productId) {
-            $query->where('poss.product_id', $productId);
+            $query->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_products = $query
         ->groupBy('poss.product_id')
@@ -180,7 +256,7 @@ class POSController extends Controller
         ->leftjoin('customers as cust', 'pos_s.customer_id','=','cust.id')
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, pos_ss.sales_id as poss_sales_id, $sold_qty"));
         if ($productId) {
-            $query->where('pos_ss.product_id', $productId);
+            $query->where($this->soldItemFilter('pos_ss', $productId));
         }
         $recent_5_sales = $query
         ->groupBy('pos_ss.sales_id')
@@ -198,7 +274,7 @@ class POSController extends Controller
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, $sales_count, $total_sales"));
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_customers = $query
         ->groupBy('pos_s.customer_id')
@@ -208,7 +284,8 @@ class POSController extends Controller
         // End of Top 5 Customers
         
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
+        // Plain-product usage only: size-variant sales and orders draw from the variant's stock.
+        $total_soldstock  = Product::plainSoldQtySql('prod') . " as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
@@ -892,41 +969,21 @@ class POSController extends Controller
                 ->get(['p.id', 'p.name', 'p.price as product_price', 'pv.id as variant_id', 'pv.variant_name', 'pv.price_override', 'pv.stock_qty']);
         }
 
-        $variantProductIds = [];
-        foreach ($variants as $variant) {
-            $variantProductIds[(int) $variant->id] = true;
-        }
-
         $addedByProduct = [];
-        $posSoldByProduct = [];
-        $orderSoldByProduct = [];
-        $reservedByProduct = [];
+        $usedByProduct = [];
         if (!empty($parentIds)) {
             foreach (DB::table('inventories')->whereIn('pro_id', $parentIds)
                 ->select('pro_id', DB::raw('SUM(added_qty) as quantity'))
                 ->groupBy('pro_id')->get() as $row) {
-                $addedByProduct[(int) $row->pro_id] = (int) $row->quantity;
+                $addedByProduct[(int) $row->pro_id] = (float) $row->quantity;
             }
-            foreach (DB::table('p_o_s_soldstocks')->whereIn('product_id', $parentIds)
-                ->select('product_id', DB::raw('SUM(qty) as quantity'))
-                ->groupBy('product_id')->get() as $row) {
-                $posSoldByProduct[(int) $row->product_id] = (int) $row->quantity;
-            }
-            if (Schema::hasTable('inventory_order_deductions')) {
-                foreach (DB::table('inventory_order_deductions')->whereIn('product_id', $parentIds)
-                    ->select('product_id', DB::raw('SUM(quantity) as quantity'))
-                    ->groupBy('product_id')->get() as $row) {
-                    $orderSoldByProduct[(int) $row->product_id] = (int) $row->quantity;
-                }
-            }
-            if (Schema::hasTable('inventory_order_reservations')) {
-                foreach (DB::table('inventory_order_reservations')->whereIn('product_id', $parentIds)
-                    ->select('product_id', DB::raw('SUM(quantity) as quantity'))
-                    ->groupBy('product_id')->get() as $row) {
-                    $reservedByProduct[(int) $row->product_id] = (int) $row->quantity;
-                }
+            foreach (DB::table('products as prod')->whereIn('prod.id', $parentIds)
+                ->select('prod.id', DB::raw(Product::plainSoldQtySql('prod') . ' as used_qty'))
+                ->get() as $row) {
+                $usedByProduct[(int) $row->id] = (float) $row->used_qty;
             }
         }
+
         $variantIds = [];
         foreach ($variants as $variant) {
             $variantIds[] = (int) $variant->variant_id;
@@ -934,49 +991,40 @@ class POSController extends Controller
         $reservedByVariant = [];
         $soldByVariant = [];
         if (!empty($variantIds)) {
-            if (Schema::hasTable('inventory_order_reservations')) {
+            if (Schema::hasTable('inventory_order_reservations') && Schema::hasColumn('inventory_order_reservations', 'variant_id')) {
                 foreach (DB::table('inventory_order_reservations')->whereIn('variant_id', $variantIds)
                     ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
                     ->groupBy('variant_id')->get() as $row) {
-                    $reservedByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                    $reservedByVariant[(int) $row->variant_id] = (float) $row->quantity;
                 }
             }
             foreach (DB::table('p_o_s_soldstocks')->whereIn('variant_id', $variantIds)
                 ->select('variant_id', DB::raw('SUM(qty) as quantity'))
                 ->groupBy('variant_id')->get() as $row) {
-                $soldByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                $soldByVariant[(int) $row->variant_id] = (float) $row->quantity;
             }
         }
 
         foreach ($products as $product) {
-            // Variant products must be selected as a concrete sellable size;
-            // showing the parent here would add stock against the wrong SKU.
-            if (isset($variantProductIds[(int) $product->id])) {
-                continue;
-            }
             $productId = (int) $product->id;
             $available = (isset($addedByProduct[$productId]) ? $addedByProduct[$productId] : 0) -
-                (isset($posSoldByProduct[$productId]) ? $posSoldByProduct[$productId] : 0) -
-                (isset($orderSoldByProduct[$productId]) ? $orderSoldByProduct[$productId] : 0) -
-                (isset($reservedByProduct[$productId]) ? $reservedByProduct[$productId] : 0);
-            $label = trim($product->name . (!empty($product->sr_priority) ? ' - ' . $product->sr_priority : ''));
+                (isset($usedByProduct[$productId]) ? $usedByProduct[$productId] : 0);
             $response[] = [
-                'id' => (int) $product->id, 'variant_id' => null,
-                'label' => $label . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format((float) $product->price, 2),
+                'id' => $productId, 'variant_id' => null,
+                'label' => $product->name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $product->name,
             ];
         }
 
         foreach ($variants as $variant) {
             $variantId = (int) $variant->variant_id;
-            $available = (int) $variant->stock_qty -
+            $available = (float) $variant->stock_qty -
                 (isset($soldByVariant[$variantId]) ? $soldByVariant[$variantId] : 0) -
                 (isset($reservedByVariant[$variantId]) ? $reservedByVariant[$variantId] : 0);
-            $price = $variant->price_override !== null ? (float) $variant->price_override : (float) $variant->product_price;
             $response[] = [
-                'id' => (int) $variant->id, 'variant_id' => (int) $variant->variant_id,
+                'id' => (int) $variant->id, 'variant_id' => $variantId,
                 'variant_name' => $variant->variant_name,
-                'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock - PHP ' . number_format($price, 2),
+                'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $variant->name . ' - ' . $variant->variant_name,
             ];
         }
@@ -1007,8 +1055,8 @@ class POSController extends Controller
         $s = $request->s;
 
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
-        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id) as sold_qty";
-    
+        $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id AND pos_s.variant_id IS NULL) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id AND res.variant_id IS NULL) as sold_qty";
+
         if(!empty($request->prod_id)) {
 
             $searchproduct  = Product::from('products as prod')
@@ -1017,8 +1065,10 @@ class POSController extends Controller
             ->first();
 
             // $searchproduct = Product::find($request->prod_id);
-            if($searchproduct) 
+            if($searchproduct) {
                 $searchproduct->name = trim("{$searchproduct->name}");
+                $searchproduct->available_stock = $this->posProductAvailableStock($searchproduct->id);
+            }
 
             return $searchproduct? $searchproduct: [];
         }
@@ -1032,18 +1082,16 @@ class POSController extends Controller
         ->orWhere('prod.barcode', $s)
         ->first();
 
+        if ($searchproduct) {
+            $searchproduct->available_stock = $this->posProductAvailableStock($searchproduct->id);
+        }
+
         return $searchproduct? $searchproduct: [];
     }
 
     private function posProductAvailableStock($productId)
     {
-        $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-        $posSold = (float) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
-        $orderSold = Schema::hasTable('inventory_order_deductions')
-            ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
-        $reserved = Schema::hasTable('inventory_order_reservations')
-            ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
-        return max(0, $added - $posSold - $orderSold - $reserved);
+        return max(0, Product::plainAvailableStock($productId));
     }
 
     private function posVariantAvailableStock($variantId, $stockQty, $excludedSalesId = null)
@@ -1074,7 +1122,7 @@ class POSController extends Controller
 
         $startDate = date('Y-m-d', strtotime($arrayDate[0]));
         $endDate = date('Y-m-d', strtotime($arrayDate[1]));
-        $productId = $request->product_id;
+        $productId = $this->selectedFilterProductIds($request);
         // Expenses can only be attributed to a product through pos_expense_items;
         // without that table the filter has nothing to join to. See helpers.php.
         $filterExpensesByProduct = $productId && pos_expense_items_table_exists();
@@ -1083,7 +1131,7 @@ class POSController extends Controller
         $expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->where('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $amount_expenses_today = $expensesQuery
         ->whereDate('exp.date', '>=', $startDate)
@@ -1093,7 +1141,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $total_non_tax_sales_today = $query
         ->whereDate('pos_s.sales_date', '>=', $startDate)
@@ -1103,7 +1151,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $over_all_sales = $query
         ->whereDate('pos_s.sales_date', '>=', $startDate)
@@ -1113,7 +1161,7 @@ class POSController extends Controller
         $over_all_no_OR_expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $over_all_no_OR_expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->where('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $over_all_no_OR_expenses = $over_all_no_OR_expensesQuery
         ->whereDate('exp.date', '>=', $startDate)
@@ -1185,7 +1233,7 @@ class POSController extends Controller
         ->join('products as prod', 'poss.product_id','=','prod.id')
         ->select(DB::raw("poss.*, prod.name, prod.sr_priority, poss.id as pro_id, $sold_qty, $total_amount"));
         if ($productId) {
-            $query->where('poss.product_id', $productId);
+            $query->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_products = $query
         ->groupBy('poss.product_id')
@@ -1202,7 +1250,7 @@ class POSController extends Controller
         ->rightjoin('customers as cust', 'pos_s.customer_id','=','cust.id')
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, pos_ss.sales_id as poss_sales_id, $sold_qty"));
         if ($productId) {
-            $query->where('pos_ss.product_id', $productId);
+            $query->where($this->soldItemFilter('pos_ss', $productId));
         }
         $recent_5_sales = $query
         ->groupBy('pos_ss.sales_id')
@@ -1220,7 +1268,7 @@ class POSController extends Controller
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, $sales_count, $total_sales"));
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->where('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_customers = $query
         ->groupBy('pos_s.customer_id')
@@ -1230,7 +1278,8 @@ class POSController extends Controller
         // End of Top 5 Customers
 
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
+        // Plain-product usage only: size-variant sales and orders draw from the variant's stock.
+        $total_soldstock  = Product::plainSoldQtySql('prod') . " as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
@@ -1333,8 +1382,10 @@ class POSController extends Controller
             ->first();
 
             // $searchproduct = Product::find($request->prod_id);
-            if($searchproduct) 
+            if($searchproduct) {
                 $searchproduct->name = trim("{$searchproduct->name}");
+                $searchproduct->available_stock = $this->posProductAvailableStock($searchproduct->id);
+            }
 
             return $searchproduct? $searchproduct: [];
         }
@@ -1656,17 +1707,7 @@ class POSController extends Controller
             if (!$product) {
                 throw new \RuntimeException('A POS product no longer exists. Refresh the sale and try again.');
             }
-            $added = (float) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-            $soldQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId);
-            if ($excludedSalesId !== null) {
-                $soldQuery->where('sales_id', '<>', $excludedSalesId);
-            }
-            $sold = (float) $soldQuery->sum('qty');
-            $orderSold = Schema::hasTable('inventory_order_deductions')
-                ? (float) DB::table('inventory_order_deductions')->where('product_id', $productId)->sum('quantity') : 0;
-            $reserved = Schema::hasTable('inventory_order_reservations')
-                ? (float) DB::table('inventory_order_reservations')->where('product_id', $productId)->sum('quantity') : 0;
-            $available = $added - $sold - $orderSold - $reserved;
+            $available = Product::plainAvailableStock($productId, $excludedSalesId);
             if ($available + 0.00001 < $required[$productId]) {
                 throw new \RuntimeException('Not enough available stock for ' . $product->name . '. Available: ' . max(0, $available) . ', requested: ' . $required[$productId] . '.');
             }

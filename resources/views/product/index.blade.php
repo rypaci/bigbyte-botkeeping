@@ -60,8 +60,6 @@
         </div>
     @endif
 
-    @include('product._expiry-popup')
-
     <section class="content">
         <div class="table-responsive">
             <table class="table table-bordered table-striped table-hover">
@@ -196,8 +194,6 @@
 @endsection
 @section('footer_script')
 <script>
-    $('#expiryModal').modal('show');
-
     $(".btn-restock").on("click", function(){
         var id = $(this).data('id');
         $('#restock-pro-id').val(id);
