@@ -109,7 +109,7 @@ class BigbyteAppController extends Controller
                 ->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty']))
                 ->groupBy('product_id')
             : collect();
-        if ($variantsByProduct->isNotEmpty()) {
+        if (! $variantsByProduct->isEmpty()) {
             $variantIds = [];
             foreach ($variantsByProduct as $variants) {
                 foreach ($variants as $variant) {
