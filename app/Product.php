@@ -96,6 +96,32 @@ class Product extends Model
             return max(0, $deducted);
         }
 
+        /**
+         * SQL expression for the plain product's used-up quantity (the SQL counterpart of
+         * plainAvailableStock: remaining = total added - this). $alias is the products table alias.
+         */
+        public static function plainSoldQtySql($alias = 'prod')
+        {
+            $posVariant = \Schema::hasColumn('p_o_s_soldstocks', 'variant_id') ? ' AND ps_plain.variant_id IS NULL' : '';
+            $sql = "(SELECT COALESCE(SUM(ps_plain.qty), 0) FROM p_o_s_soldstocks ps_plain WHERE ps_plain.product_id = {$alias}.id{$posVariant})";
+
+            if (\Schema::hasTable('inventory_order_deductions')) {
+                $sql .= " + (SELECT COALESCE(SUM(od_plain.quantity), 0) FROM inventory_order_deductions od_plain WHERE od_plain.product_id = {$alias}.id)";
+                if (\Schema::hasTable('botkeeping_order_items') && \Schema::hasColumn('botkeeping_order_items', 'variant_id')) {
+                    $sql .= " - (SELECT COALESCE(SUM(oi_plain.quantity), 0) FROM botkeeping_order_items oi_plain"
+                        . " WHERE oi_plain.product_id = {$alias}.id AND oi_plain.variant_id IS NOT NULL"
+                        . " AND oi_plain.firestore_order_id IN (SELECT od_v.order_id FROM inventory_order_deductions od_v WHERE od_v.product_id = {$alias}.id))";
+                }
+            }
+
+            if (\Schema::hasTable('inventory_order_reservations')) {
+                $resVariant = \Schema::hasColumn('inventory_order_reservations', 'variant_id') ? ' AND res_plain.variant_id IS NULL' : '';
+                $sql .= " + (SELECT COALESCE(SUM(res_plain.quantity), 0) FROM inventory_order_reservations res_plain WHERE res_plain.product_id = {$alias}.id{$resVariant})";
+            }
+
+            return '(' . $sql . ')';
+        }
+
         private static function whereNoVariant($query, $table)
         {
             if (\Schema::hasColumn($table, 'variant_id')) {
