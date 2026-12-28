@@ -253,6 +253,7 @@
         if(selectedProduct && selectedProduct.value === s){
             request.prod_id = selectedProduct.id;
             if(selectedProduct.variant_id) request.variant_id = selectedProduct.variant_id;
+            if(selectedProduct.batch_id) request.batch_id = selectedProduct.batch_id;
         }
 
         $("h3.err-title").html(" ");
@@ -287,7 +288,8 @@
 
                 $tr.find('input.product_id').val( data.id );
                 $tr.find('input.variant_id').val( data.variant_id || '' );
-                $tr.find('input.name').val( data.name + (data.variant_name ? ' - ' + data.variant_name : '') );
+                $tr.find('input.batch_id').val( data.batch_id || '' );
+                $tr.find('input.name').val( data.name + (data.variant_name ? ' - ' + data.variant_name : '') + (data.batch_code ? ' - ' + data.batch_code : '') );
                 $tr.find('input.qty').val( qty );
                 $tr.find('input.price').val( parseFloat(data.price).toFixed(2) );
                 $tr.find('input.subtotal').val( parseFloat(data.price * qty).toFixed(2) );                
