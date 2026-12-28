@@ -82,7 +82,8 @@
                                 <td class="name">
                                     <input type="hidden" name="products[{{ $n }}][product_id]" value="{{ $item->product_id }}" />
                                     <input type="hidden" name="products[{{ $n }}][variant_id]" value="{{ $item->variant_id ?: '' }}" />
-                                    <input type="text" class="name" value="{{ trim($item->name . ($item->variant_name ? ' - ' . $item->variant_name : '') . ($item->sr_priority ? ' - ' . $item->sr_priority : '')) }}" readonly />
+                                    <input type="hidden" name="products[{{ $n }}][batch_id]" value="{{ $item->batch_id ?: '' }}" />
+                                    <input type="text" class="name" value="{{ trim($item->name . ($item->variant_name ? ' - ' . $item->variant_name : '') . ($item->batch_code ? ' - ' . $item->batch_code : '') . ($item->sr_priority ? ' - ' . $item->sr_priority : '')) }}" readonly />
                                 </td>
                                 <td class="qty"><input type="text" name="products[{{ $n }}][qty]" class="qty" value="{{ $item->qty + 0 }}" /></td>
                                 <td class="price"><input type="text" name="products[{{ $n }}][price]" class="price" value="{{ number_format($item->price, 2, '.', '') }}" /></td>
@@ -243,6 +244,7 @@
         if(selectedProduct && selectedProduct.value === s){
             request.prod_id = selectedProduct.id;
             if(selectedProduct.variant_id) request.variant_id = selectedProduct.variant_id;
+            if(selectedProduct.batch_id) request.batch_id = selectedProduct.batch_id;
         }
 
         $.get('{{ url("point-of-sale/find-product") }}', request, function(data){
@@ -253,12 +255,13 @@
             }
 
             var num = $('#tbl-items tr.prod-row').length;
-            var label = $('<div>').text(data.name + (data.variant_name ? ' - ' + data.variant_name : '') + (data.sr_priority ? ' - ' + data.sr_priority : '')).html();
+            var label = $('<div>').text(data.name + (data.variant_name ? ' - ' + data.variant_name : '') + (data.batch_code ? ' - ' + data.batch_code : '') + (data.sr_priority ? ' - ' + data.sr_priority : '')).html();
 
             var html = '<tr class="prod-row">' +
                 '<td class="text-center"><i class="fa fa-close text-red remove-row" style="cursor: pointer;" title="Remove"></i></td>' +
                 '<td class="name"><input type="hidden" name="products[' + num + '][product_id]" value="' + data.id + '" />' +
                 '<input type="hidden" name="products[' + num + '][variant_id]" value="' + (data.variant_id || '') + '" />' +
+                '<input type="hidden" name="products[' + num + '][batch_id]" value="' + (data.batch_id || '') + '" />' +
                 '<input type="text" class="name" value="' + label + '" readonly /></td>' +
                 '<td class="qty"><input type="text" name="products[' + num + '][qty]" class="qty" value="' + qty + '" /></td>' +
                 '<td class="price"><input type="text" name="products[' + num + '][price]" class="price" value="' + parseFloat(data.price).toFixed(2) + '" /></td>' +

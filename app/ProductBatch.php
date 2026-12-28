@@ -33,31 +33,57 @@ class ProductBatch extends Model
         return 'Good';
     }
 
+    public static function posBatchLinkReady()
+    {
+        return \Schema::hasColumn('p_o_s_soldstocks', 'batch_id');
+    }
+
     /**
      * Batches of a product in FEFO order with their remaining quantity.
-     * Stock added before batches existed is treated as the oldest and sold first,
-     * then sales are allocated to batches in FEFO order (first expiry, first out).
+     * POS sale lines linked to a batch (batch_id) come off that batch. Unlinked sales
+     * use stock added before batches existed first, then batches in FEFO order
+     * (first expiry, first out). legacy_qty is what is left of that unbatched stock.
+     * Pass $excludedSalesId to ignore one POS sale's rows (when editing that sale).
      */
-    public static function stockFor($productId)
+    public static function stockFor($productId, $excludedSalesId = null)
     {
         $added = (int) DB::table('inventories')->where('pro_id', $productId)->sum('added_qty');
-        $sold = (int) DB::table('p_o_s_soldstocks')->where('product_id', $productId)->sum('qty');
+        $soldQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId);
+        if ($excludedSalesId !== null) {
+            $soldQuery->where('sales_id', '<>', $excludedSalesId);
+        }
+        $sold = (int) $soldQuery->sum('qty');
+
+        $linked = [];
+        if (self::posBatchLinkReady()) {
+            $linkedQuery = DB::table('p_o_s_soldstocks')->where('product_id', $productId)->whereNotNull('batch_id');
+            if ($excludedSalesId !== null) {
+                $linkedQuery->where('sales_id', '<>', $excludedSalesId);
+            }
+            foreach ($linkedQuery->groupBy('batch_id')->select('batch_id', DB::raw('SUM(qty) as qty'))->get() as $row) {
+                $linked[(int) $row->batch_id] = (int) $row->qty;
+            }
+        }
 
         $batches = self::where('product_id', $productId)
             ->orderByRaw('expiry_date IS NULL, expiry_date ASC, received_date ASC, id ASC')
             ->get();
 
+        $unlinkedSold = max(0, $sold - array_sum($linked));
         $legacy = max(0, $added - (int) $batches->sum('original_qty'));
-        $toAllocate = max(0, $sold - $legacy);
+        $toAllocate = max(0, $unlinkedSold - $legacy);
 
         $rows = [];
         foreach ($batches as $batch) {
-            $take = min($batch->original_qty, $toAllocate);
+            $linkedQty = isset($linked[$batch->id]) ? $linked[$batch->id] : 0;
+            $left = max(0, $batch->original_qty - $linkedQty);
+            $take = min($left, $toAllocate);
             $toAllocate -= $take;
 
             $rows[] = [
+                'id' => $batch->id,
                 'batch_code' => $batch->batch_code,
-                'qty' => $batch->original_qty - $take,
+                'qty' => $left - $take,
                 'original_qty' => $batch->original_qty,
                 'expiry_date' => $batch->expiry_date,
                 'mfg_date' => $batch->mfg_date,
@@ -66,7 +92,11 @@ class ProductBatch extends Model
             ];
         }
 
-        return ['current_qty' => $added - $sold, 'batches' => $rows];
+        return [
+            'current_qty' => $added - $sold,
+            'legacy_qty' => max(0, $legacy - $unlinkedSold),
+            'batches' => $rows,
+        ];
     }
 
     /**

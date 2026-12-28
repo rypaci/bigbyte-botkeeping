@@ -379,6 +379,7 @@ class POSController extends Controller
                     $product['sales_id'] = $pos_sales->id;
                     $product['date'] = $request->date;
                     if (empty($product['variant_id'])) unset($product['variant_id']);
+                    if (empty($product['batch_id'])) unset($product['batch_id']);
                     POS_soldstock::create($product);
                 }
             });
@@ -387,6 +388,19 @@ class POSController extends Controller
         }
     
         return back()->with('success','Sales entry is successfully saved.');
+    }
+
+    // Adds batch_code (and batch_id when $withId) of each sold line under alias "sp".
+    private function addSoldBatchColumns($query, $withId)
+    {
+        if (\App\ProductBatch::posBatchLinkReady() && Schema::hasTable('product_batches')) {
+            $query->leftjoin('product_batches as pb', 'sp.batch_id', '=', 'pb.id')->addSelect('pb.batch_code');
+            if ($withId) $query->addSelect('sp.batch_id');
+        } else {
+            $query->addSelect(DB::raw('NULL as batch_code'));
+            if ($withId) $query->addSelect(DB::raw('NULL as batch_id'));
+        }
+        return $query;
     }
 
     public function show($id){
@@ -402,6 +416,7 @@ class POSController extends Controller
         } else {
             $pos_sold_query->addSelect(DB::raw('NULL as variant_name'));
         }
+        $this->addSoldBatchColumns($pos_sold_query, false);
         $pos_sold_products = $pos_sold_query->get();
 
         $customer_id = $pos_records->customer_id;
@@ -428,6 +443,7 @@ class POSController extends Controller
         } else {
             $pos_sold_query->addSelect(DB::raw('NULL as variant_id'), DB::raw('NULL as variant_name'));
         }
+        $this->addSoldBatchColumns($pos_sold_query, true);
         $pos_sold_products = $pos_sold_query->get();
 
         $customer = Customer::find($pos_record->customer_id);
@@ -475,6 +491,7 @@ class POSController extends Controller
                 'sales_id' => $id,
                 'product_id' => $product['product_id'],
                 'variant_id' => !empty($product['variant_id']) ? (int) $product['variant_id'] : null,
+                'batch_id' => !empty($product['batch_id']) ? (int) $product['batch_id'] : null,
                 'qty' => $product['qty'],
                 'price' => $price,
                 'amount' => $amount,
@@ -507,6 +524,7 @@ class POSController extends Controller
                 POS_soldstock::where('sales_id', $id)->delete();
                 foreach($rows as $row){
                     if (empty($row['variant_id'])) unset($row['variant_id']);
+                    if (empty($row['batch_id'])) unset($row['batch_id']);
                     POS_soldstock::create($row);
                 }
             });
@@ -944,11 +962,18 @@ class POSController extends Controller
         $term = trim((string) $request->input('term', ''));
         if ($term === '') return [];
         $like = '%' . $term . '%';
-        $products = DB::table('products')->where('inventory_status', 'Active')
+        // Inactive products are items not tracked in inventory (services, fees, seminars,
+        // manuals); they are still sold at the POS, without a stock count.
+        $products = DB::table('products')
             ->where(function ($query) use ($like, $term) {
                 $query->where('name', 'like', $like)->orWhere('sr_priority', 'like', $like)->orWhere('barcode', '=', $term);
             })->orderBy('name')->orderBy('sr_priority')->limit(20)
-            ->get(['id', 'name', 'price', 'sr_priority', 'barcode']);
+            ->get(['id', 'name', 'price', 'sr_priority', 'barcode', 'inventory_status']);
+
+        $nonInventory = [];
+        foreach ($products as $product) {
+            if ($product->inventory_status !== 'Active') $nonInventory[(int) $product->id] = true;
+        }
 
         $response = [];
         $parentIds = [];
@@ -1005,10 +1030,57 @@ class POSController extends Controller
             }
         }
 
+        $batchesReady = Schema::hasTable('product_batches') && \App\ProductBatch::posBatchLinkReady();
+        $productsWithBatches = [];
+        if ($batchesReady && !empty($parentIds)) {
+            foreach (DB::table('product_batches')->whereIn('product_id', $parentIds)->whereNull('variant_id')
+                ->distinct()->pluck('product_id') as $batchProductId) {
+                $productsWithBatches[(int) $batchProductId] = true;
+            }
+        }
+
         foreach ($products as $product) {
             $productId = (int) $product->id;
+
+            if (isset($nonInventory[$productId])) {
+                $response[] = [
+                    'id' => $productId, 'variant_id' => null,
+                    'label' => $product->name,
+                    'value' => $product->name,
+                ];
+                continue;
+            }
+
+            // The plain product is sellable alongside its size variants; its
+            // stock excludes rows recorded against a variant.
             $available = (isset($addedByProduct[$productId]) ? $addedByProduct[$productId] : 0) -
                 (isset($usedByProduct[$productId]) ? $usedByProduct[$productId] : 0);
+
+            if (isset($productsWithBatches[$productId])) {
+                // One entry per batch that still has stock and is not expired:
+                // "Frozen Lobster - B-001 - QTY-1". The sale comes off that batch.
+                $stock = \App\ProductBatch::stockFor($product->id);
+                foreach ($stock['batches'] as $batch) {
+                    if ($batch['qty'] <= 0 || $batch['status'] === 'Expired') continue;
+                    $response[] = [
+                        'id' => (int) $product->id, 'variant_id' => null,
+                        'batch_id' => (int) $batch['id'], 'batch_code' => $batch['batch_code'],
+                        'label' => $product->name . ' - ' . $batch['batch_code'] . ' - QTY-' . $batch['qty'],
+                        'value' => $product->name . ' - ' . $batch['batch_code'],
+                    ];
+                }
+                // Stock added before batches existed has no batch number.
+                $legacyQty = min($stock['legacy_qty'], max(0, $available));
+                if ($legacyQty > 0) {
+                    $response[] = [
+                        'id' => (int) $product->id, 'variant_id' => null,
+                        'label' => $product->name . ' - No batch - QTY-' . $legacyQty,
+                        'value' => $product->name,
+                    ];
+                }
+                continue;
+            }
+
             $response[] = [
                 'id' => $productId, 'variant_id' => null,
                 'label' => $product->name . ' - ' . max(0, $available) . ' in stock',
@@ -1057,6 +1129,29 @@ class POSController extends Controller
         $total_added_qty = "(SELECT SUM(added_qty) FROM inventories inv where prod.id = inv.pro_id) as total_added_qty";
         $sold_qty  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks pos_s where prod.id = pos_s.product_id AND pos_s.variant_id IS NULL) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where prod.id = od.product_id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_reservations res where prod.id = res.product_id AND res.variant_id IS NULL) as sold_qty";
 
+        // A specific batch picked from the suggestions: sell from that batch.
+        $requestedBatchId = (int) $request->input('batch_id', 0);
+        if ($requestedBatchId > 0 && !empty($request->prod_id)) {
+            if (!\App\ProductBatch::posBatchLinkReady()) {
+                return response()->json(['message' => 'Apply the latest POS batch migration before selling by batch.'], 409);
+            }
+            $batch = $this->posSellableBatch((int) $request->prod_id, $requestedBatchId);
+            if (!$batch) {
+                return response()->json(['message' => 'That batch is expired or no longer available. Pick another batch.'], 409);
+            }
+            $searchproduct = Product::from('products as prod')
+                ->select(DB::raw("prod.*, prod.id as pro_id, $sold_qty, $total_added_qty"))
+                ->where('prod.id', (int) $request->prod_id)
+                ->where('prod.inventory_status', 'Active')
+                ->first();
+            if (!$searchproduct) return [];
+            $searchproduct->name = trim("{$searchproduct->name}");
+            $searchproduct->batch_id = (int) $batch['id'];
+            $searchproduct->batch_code = $batch['batch_code'];
+            $searchproduct->available_stock = min($batch['qty'], $this->posProductAvailableStock($searchproduct->id));
+            return $searchproduct;
+        }
+
         if(!empty($request->prod_id)) {
 
             $searchproduct  = Product::from('products as prod')
@@ -1087,6 +1182,18 @@ class POSController extends Controller
         }
 
         return $searchproduct? $searchproduct: [];
+    }
+
+    // A batch of the product that is not expired, with its remaining quantity
+    // (ignoring one sale's rows when editing it); null when it does not qualify.
+    private function posSellableBatch($productId, $batchId, $excludedSalesId = null)
+    {
+        foreach (\App\ProductBatch::stockFor($productId, $excludedSalesId)['batches'] as $batch) {
+            if ((int) $batch['id'] === (int) $batchId) {
+                return $batch['status'] === 'Expired' ? null : $batch;
+            }
+        }
+        return null;
     }
 
     private function posProductAvailableStock($productId)
@@ -1483,6 +1590,7 @@ class POSController extends Controller
                     $product['sales_id'] = $pos_sales->id;
                     $product['date'] = $request->date;
                     if (empty($product['variant_id'])) unset($product['variant_id']);
+                    if (empty($product['batch_id'])) unset($product['batch_id']);
                     POS_soldstock::create($product);
                 }
             });
@@ -1677,6 +1785,7 @@ class POSController extends Controller
     {
         $required = [];
         $requiredVariants = [];
+        $requiredBatches = [];
         foreach ($rows as $row) {
             $productId = isset($row['product_id']) ? (int) $row['product_id'] : 0;
             $quantity = isset($row['qty']) ? (float) $row['qty'] : 0;
@@ -1698,6 +1807,19 @@ class POSController extends Controller
             } else {
                 $required[$productId] = isset($required[$productId])
                     ? $required[$productId] + $quantity : $quantity;
+                if (!empty($row['batch_id'])) {
+                    if (!\App\ProductBatch::posBatchLinkReady()) {
+                        throw new \RuntimeException('Apply the latest POS batch migration before selling by batch.');
+                    }
+                    $batchId = (int) $row['batch_id'];
+                    if (!isset($requiredBatches[$batchId])) {
+                        $requiredBatches[$batchId] = ['product_id' => $productId, 'quantity' => 0];
+                    }
+                    if ($requiredBatches[$batchId]['product_id'] !== $productId) {
+                        throw new \RuntimeException('A selected batch does not belong to the selected product.');
+                    }
+                    $requiredBatches[$batchId]['quantity'] += $quantity;
+                }
             }
         }
         $productIds = array_keys($required);
@@ -1707,9 +1829,39 @@ class POSController extends Controller
             if (!$product) {
                 throw new \RuntimeException('A POS product no longer exists. Refresh the sale and try again.');
             }
+            if ($product->inventory_status !== 'Active') {
+                // Not tracked in inventory (services, fees, seminars): no stock to check.
+                continue;
+            }
             $available = Product::plainAvailableStock($productId, $excludedSalesId);
             if ($available + 0.00001 < $required[$productId]) {
                 throw new \RuntimeException('Not enough available stock for ' . $product->name . '. Available: ' . max(0, $available) . ', requested: ' . $required[$productId] . '.');
+            }
+        }
+
+        // Batches picked at the POS: each must belong to its product, not be expired,
+        // and have enough left. When editing a sale, a batch it already sold from may
+        // have expired since, so that one is allowed through.
+        $alreadyOnSale = [];
+        if ($excludedSalesId !== null && !empty($requiredBatches)) {
+            foreach (DB::table('p_o_s_soldstocks')->where('sales_id', $excludedSalesId)
+                ->whereNotNull('batch_id')->pluck('batch_id') as $existingBatchId) {
+                $alreadyOnSale[(int) $existingBatchId] = true;
+            }
+        }
+        foreach ($requiredBatches as $batchId => $requiredBatch) {
+            $batch = null;
+            foreach (\App\ProductBatch::stockFor($requiredBatch['product_id'], $excludedSalesId)['batches'] as $candidate) {
+                if ((int) $candidate['id'] === $batchId) $batch = $candidate;
+            }
+            if (!$batch) {
+                throw new \RuntimeException('A selected batch no longer exists. Refresh the sale and try again.');
+            }
+            if ($batch['status'] === 'Expired' && !isset($alreadyOnSale[$batchId])) {
+                throw new \RuntimeException('Batch ' . $batch['batch_code'] . ' has expired and cannot be sold.');
+            }
+            if ($batch['qty'] + 0.00001 < $requiredBatch['quantity']) {
+                throw new \RuntimeException('Not enough stock in batch ' . $batch['batch_code'] . '. Available: ' . max(0, $batch['qty']) . ', requested: ' . $requiredBatch['quantity'] . '.');
             }
         }
 

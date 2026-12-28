@@ -5,7 +5,8 @@
 
 
 @section('header_style_preload')
-<!--<link rel="stylesheet" href="//code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">-->
+{{-- The public layout does not load jQuery UI; the product and customer search need it. --}}
+<link href="{{ asset('/assets/css/jquery-ui-css.css')}}" rel="stylesheet" type="text/css" />
 <link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.6.4/css/bootstrap-datepicker.min.css" rel="stylesheet" type="text/css" />
 @endsection
 
@@ -217,13 +218,13 @@
     
 </div><!-- /.content-wrapper -->
 
-@include('product.table')
+@include('product.table', ['posStockFields' => true])
 
 @endsection
 
 
 @section('footer_script_preload')
-<!--<script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>-->
+<script src="{{ asset('/assets/js/jquery-ui.js') }}"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-datepicker/1.6.4/js/bootstrap-datepicker.min.js"></script>
 @endsection
 

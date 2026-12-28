@@ -217,7 +217,7 @@
     
 </div><!-- /.content-wrapper -->
 
-@include('product.table')
+@include('product.table', ['posStockFields' => true])
 
 @endsection
 

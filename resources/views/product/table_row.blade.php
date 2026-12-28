@@ -12,6 +12,11 @@ if( !isset($x) ) $x = '{num}';
   </td>
   <td class="name">
     <input type="hidden" name="products[{{$x}}][product_id]" class="product_id" value="{{ $item->product_id }}"/>
+    @if (!empty($posStockFields))
+    {{-- POS only: the size variant and the batch the item is sold from. --}}
+    <input type="hidden" name="products[{{$x}}][variant_id]" class="variant_id" value=""/>
+    <input type="hidden" name="products[{{$x}}][batch_id]" class="batch_id" value=""/>
+    @endif
     <input type="text" name="products[{{$x}}][name]" class="name" readonly value="{{ $item->name }}"/>
   </td>
   <td class="qty"><input type="text" name="products[{{$x}}][qty]" class="qty" readonly value="{{ $item->qty }}"/></td>

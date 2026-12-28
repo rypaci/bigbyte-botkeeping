@@ -151,7 +151,7 @@
 
                         @foreach($pos_sold_products as $key=>$item)
                         <tr>
-                            <td>{{ trim($item->name . ($item->variant_name ? ' - ' . $item->variant_name : '')) }}</td>
+                            <td>{{ trim($item->name . ($item->variant_name ? ' - ' . $item->variant_name : '') . ($item->batch_code ? ' - ' . $item->batch_code : '')) }}</td>
                             <td class="right">{{$item->qty}}</td>
                             <td class="right">{{$item->price}}</td>
                             <td class="right">{{number_format($item->qty * $item->price,2)}}</td>
