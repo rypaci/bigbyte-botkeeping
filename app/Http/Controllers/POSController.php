@@ -208,7 +208,8 @@ class POSController extends Controller
         // End of Top 5 Customers
         
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
+        // Plain-product usage only: size-variant sales and orders draw from the variant's stock.
+        $total_soldstock  = Product::plainSoldQtySql('prod') . " as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
@@ -1145,7 +1146,8 @@ class POSController extends Controller
         // End of Top 5 Customers
 
         // for popup notification query about to out of stock products
-        $total_soldstock  = "(SELECT COALESCE(SUM(qty), 0) FROM p_o_s_soldstocks poss where poss.product_id = prod.id) + (SELECT COALESCE(SUM(quantity), 0) FROM inventory_order_deductions od where od.product_id = prod.id) as total_soldstock";
+        // Plain-product usage only: size-variant sales and orders draw from the variant's stock.
+        $total_soldstock  = Product::plainSoldQtySql('prod') . " as total_soldstock";
         $total_stock  = "(SELECT SUM(added_qty) FROM inventories inv where inv.pro_id = prod.id) as total_stock";
 
         $popup_data = DB::table('products as prod')
