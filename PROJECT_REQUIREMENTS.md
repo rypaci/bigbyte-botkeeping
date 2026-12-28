@@ -51,6 +51,15 @@ XAMPP Apache and MySQL may be running in the background. MySQL is used by Larave
 - Release builds use the hosted Botkeeping HTTPS origin by default; local Chrome uses `127.0.0.1:8000`, Android emulator uses `10.0.2.2:8000`, and physical devices need the PC LAN address. Never put database credentials in Flutter.
 - App release version is in `pubspec.yaml`. For tagged Android releases, bump marketing version and monotonically increasing build number first, merge the bump to `main`, then tag that matching version. Merging to `main` alone does not ship; a pushed version tag triggers distribution. Do not push or publish without explicit user instruction.
 
+## Courses account handoff
+
+- Initial Courses integration is for customer accounts only. Flutter must open the course site in the external browser; do not embed it in a WebView.
+- Flutter sends the current Firebase ID token to Laravel over HTTPS. Laravel verifies the customer role and verified email, then issues a random, short-lived, one-use ticket. Store only the ticket hash and encrypt the Google provider ID token at rest; do not put Firebase tokens or identity details in the browser URL.
+- The `/courses/app-login` route redeems that ticket server-to-server using a shared secret, verifies that the Google ID token is valid and has the same verified email, and signs in through the existing Better Auth Google ID-token flow. Link an existing verified course account by matching email only; never change course roles. New app users become `student` learners.
+- Creating/signing into a learner account does not enroll the user in paid courses.
+- This initial handoff requires a Google provider linked to the Firebase customer account so the app can reauthenticate and supply a Google ID token. Email/password-only Firebase accounts need a separate verified identity-linking flow before they can use automatic course sign-in.
+- Keep SSO secrets server-only, require HTTPS outside loopback local development, and reject expired/replayed tickets or any app role other than `customer`.
+
 ## Orders and authorization
 
 - Staff order dashboards in App and Web play the supplied `new order ding.mp3` once for each pending order on first load in a signed-in session, and once when a newly submitted order is detected while the session remains active. Browser autoplay restrictions should queue the sound until the next user interaction rather than dropping it.
@@ -72,7 +81,7 @@ XAMPP Apache and MySQL may be running in the background. MySQL is used by Larave
 - Inventory availability must account for received stock, POS sales, delivered order deductions, and active reservations. Reserve stock for ongoing orders to prevent concurrent orders from exceeding stock; release reservations for cancellation/rejection and finalize/deduct when orders complete. Keep App and Web stock views aligned.
 - POS variants must preserve both `product_id` and `variant_id` through search, selection, save, edit, reports, and stock deduction. POS sales are stored in `p_o_s_sales` and line items in `p_o_s_soldstocks`; variant IDs belong on the sold-stock rows. A POS sale is not an App order.
 - Web POS autocomplete must search parent and variant entries with corresponding stock/price. Enter must add the selected item or show a clear error; never silently ignore failed lookup or invalid quantity.
-- POS Sales Reports can combine POS sales and completed App orders (App `delivered` status), include a source label, and preserve customer/date/payment filters. Keep the native data sources; do not copy App orders into `p_o_s_sales`.
+- `BigbyteAppController::shop()` computes `stock_remaining` from `inventories`, `p_o_s_soldstocks`, `inventory_order_deductions`, and `inventory_order_reservations`. The last two come from migrations dated 2026-12-15 and 2026-12-23 and may not be applied on every environment. Any query referencing them must be guarded with `Schema::hasTable(...)` (defaulting to 0) so a missing migration cannot 500 the shop page; the deductions/reservations subqueries in `stock_remaining` are guarded accordingly. Migrations are not auto-run on deploy — the `Migrate` workflow is manual and defaults to `pretend=true`, so run it with `pretend=false` after shipping migration files.
 
 ## Images
 
