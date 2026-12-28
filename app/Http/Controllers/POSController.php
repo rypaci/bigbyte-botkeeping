@@ -46,22 +46,87 @@ class POSController extends Controller
                 ->groupBy('products.id', 'products.name', 'products.sr_priority');
         }
         $products = $query->orderBy('products.name')->get();
+
+        // Size variants are listed right after their product, keyed "v<variant id>".
+        $variantsByProduct = [];
+        if (count($products) && $this->dashboardVariantFilterReady()) {
+            $productIds = [];
+            foreach ($products as $product) $productIds[] = $product->id;
+            $variants = DB::table('product_variants')->whereIn('product_id', $productIds)
+                ->orderBy('variant_name')->get(['id', 'product_id', 'variant_name']);
+            foreach ($variants as $variant) {
+                $variantsByProduct[$variant->product_id][] = $variant;
+            }
+        }
+
         // No "All Products" entry: the filter is a multi-select, and selecting nothing means all products.
         $options = [];
         foreach($products as $product){
             $options[$product->id] = empty($product->sr_priority) ? $product->name : $product->name.' - '.$product->sr_priority;
+            if (isset($variantsByProduct[$product->id])) {
+                foreach ($variantsByProduct[$product->id] as $variant) {
+                    $options['v' . $variant->id] = $product->name . ' - ' . $variant->variant_name;
+                }
+            }
         }
         return $options;
     }
 
-    // Product IDs chosen in the dashboard's multi-select product filter (product_id[]).
-    // Also accepts a single product_id from older links. An empty array means all products.
+    private function dashboardVariantFilterReady(){
+        return Schema::hasTable('product_variants') && Schema::hasColumn('p_o_s_soldstocks', 'variant_id');
+    }
+
+    // Options chosen in the dashboard's multi-select product filter (product_id[]): product IDs
+    // ("129", all sizes included) and size variants ("v4"). Also accepts a single product_id
+    // from older links. An empty array means all products.
     private function selectedFilterProductIds(Request $request){
-        $ids = [];
-        foreach ((array) $request->input('product_id', []) as $id) {
-            if ((int) $id > 0) $ids[] = (int) $id;
+        $selected = [];
+        foreach ((array) $request->input('product_id', []) as $value) {
+            $value = trim((string) $value);
+            if (preg_match('/^v(\d+)$/', $value, $m) && (int) $m[1] > 0) {
+                $selected[] = 'v' . (int) $m[1];
+            } elseif (ctype_digit($value) && (int) $value > 0) {
+                $selected[] = (string) (int) $value;
+            }
         }
-        return array_values(array_unique($ids));
+        return array_values(array_unique($selected));
+    }
+
+    // Splits the filter selection into product IDs and variant IDs.
+    private function splitFilterSelection(array $selected){
+        $products = [];
+        $variants = [];
+        foreach ($selected as $value) {
+            if ($value[0] === 'v') $variants[] = (int) substr($value, 1);
+            else $products[] = (int) $value;
+        }
+        return [$products, $variants];
+    }
+
+    // Where-clause for sold-item rows (p_o_s_soldstocks under $alias): the row's product is
+    // selected, or its size variant is.
+    private function soldItemFilter($alias, array $selected){
+        list($products, $variants) = $this->splitFilterSelection($selected);
+        if (!$this->dashboardVariantFilterReady()) $variants = [];
+        return function ($query) use ($alias, $products, $variants) {
+            if (empty($products) && empty($variants)) {
+                $query->whereRaw('1 = 0');
+                return;
+            }
+            if (!empty($products)) $query->whereIn($alias . '.product_id', $products);
+            if (!empty($variants)) $query->orWhereIn($alias . '.variant_id', $variants);
+        };
+    }
+
+    // Expenses are tracked per product only, so a selected size filters by its product's expenses.
+    private function expenseFilterProductIds(array $selected){
+        list($products, $variants) = $this->splitFilterSelection($selected);
+        if (!empty($variants) && Schema::hasTable('product_variants')) {
+            foreach (DB::table('product_variants')->whereIn('id', $variants)->pluck('product_id') as $productId) {
+                $products[] = (int) $productId;
+            }
+        }
+        return array_values(array_unique($products));
     }
 
     public function index(Request $request){
@@ -77,7 +142,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $total_non_tax_sales_today = $query
         ->where('pos_s.sales_date', $date_today)
@@ -86,7 +151,7 @@ class POSController extends Controller
         $expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->whereIn('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $amount_expenses_today = $expensesQuery
         ->where('exp.date', $date_today)
@@ -122,7 +187,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $over_all_sales = $query
         ->whereRaw('MONTH(pos_s.sales_date) = ?',[$currentMonth])
@@ -132,7 +197,7 @@ class POSController extends Controller
         $over_all_no_OR_expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $over_all_no_OR_expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->whereIn('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $over_all_no_OR_expenses = $over_all_no_OR_expensesQuery
         ->whereRaw('MONTH(exp.date) = ?',[$currentMonth])
@@ -174,7 +239,7 @@ class POSController extends Controller
         ->join('products as prod', 'poss.product_id','=','prod.id')
         ->select(DB::raw("poss.*, prod.name, prod.sr_priority, poss.id as pro_id, $sold_qty, $total_amount"));
         if ($productId) {
-            $query->whereIn('poss.product_id', $productId);
+            $query->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_products = $query
         ->groupBy('poss.product_id')
@@ -191,7 +256,7 @@ class POSController extends Controller
         ->leftjoin('customers as cust', 'pos_s.customer_id','=','cust.id')
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, pos_ss.sales_id as poss_sales_id, $sold_qty"));
         if ($productId) {
-            $query->whereIn('pos_ss.product_id', $productId);
+            $query->where($this->soldItemFilter('pos_ss', $productId));
         }
         $recent_5_sales = $query
         ->groupBy('pos_ss.sales_id')
@@ -209,7 +274,7 @@ class POSController extends Controller
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, $sales_count, $total_sales"));
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_customers = $query
         ->groupBy('pos_s.customer_id')
@@ -1010,7 +1075,7 @@ class POSController extends Controller
         $expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->whereIn('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $amount_expenses_today = $expensesQuery
         ->whereDate('exp.date', '>=', $startDate)
@@ -1020,7 +1085,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $total_non_tax_sales_today = $query
         ->whereDate('pos_s.sales_date', '>=', $startDate)
@@ -1030,7 +1095,7 @@ class POSController extends Controller
         $query = DB::table('p_o_s_sales as pos_s');
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $over_all_sales = $query
         ->whereDate('pos_s.sales_date', '>=', $startDate)
@@ -1040,7 +1105,7 @@ class POSController extends Controller
         $over_all_no_OR_expensesQuery = DB::table('p_o_s_expenses as exp');
         if ($filterExpensesByProduct) {
             $over_all_no_OR_expensesQuery->join('pos_expense_items as pei', 'exp.id', '=', 'pei.pos_expense_id')
-                ->whereIn('pei.product_id', $productId);
+                ->whereIn('pei.product_id', $this->expenseFilterProductIds($productId));
         }
         $over_all_no_OR_expenses = $over_all_no_OR_expensesQuery
         ->whereDate('exp.date', '>=', $startDate)
@@ -1112,7 +1177,7 @@ class POSController extends Controller
         ->join('products as prod', 'poss.product_id','=','prod.id')
         ->select(DB::raw("poss.*, prod.name, prod.sr_priority, poss.id as pro_id, $sold_qty, $total_amount"));
         if ($productId) {
-            $query->whereIn('poss.product_id', $productId);
+            $query->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_products = $query
         ->groupBy('poss.product_id')
@@ -1129,7 +1194,7 @@ class POSController extends Controller
         ->rightjoin('customers as cust', 'pos_s.customer_id','=','cust.id')
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, pos_ss.sales_id as poss_sales_id, $sold_qty"));
         if ($productId) {
-            $query->whereIn('pos_ss.product_id', $productId);
+            $query->where($this->soldItemFilter('pos_ss', $productId));
         }
         $recent_5_sales = $query
         ->groupBy('pos_ss.sales_id')
@@ -1147,7 +1212,7 @@ class POSController extends Controller
         ->select(DB::raw("pos_s.*, cust.*, cust.id as cust_id, pos_s.id as id, $sales_count, $total_sales"));
         if ($productId) {
             $query->join('p_o_s_soldstocks as poss', 'pos_s.id', '=', 'poss.sales_id')
-                ->whereIn('poss.product_id', $productId);
+                ->where($this->soldItemFilter('poss', $productId));
         }
         $top_5_customers = $query
         ->groupBy('pos_s.customer_id')
