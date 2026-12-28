@@ -22,11 +22,13 @@ jobs:
     steps:
       - name: Run migrations on the server
         id: ssh
-        uses: appleboy/ssh-action@v1.2.2
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.FTP_SERVER }}
           username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # The server's ECDSA host key: this action prefers ECDSA over ED25519.
+          fingerprint: "SHA256:v9qUbgyaDK4ujXJ6iU7LnsxqyZfytRET3842sqrL4/s"
           port: 22
           command_timeout: 15m
           capture_stdout: true

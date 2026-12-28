@@ -283,7 +283,7 @@ The workflow:
 1. Checks out the code, then prunes what shouldn't ship — `.git`, `.github`, `storage`,
    `tests`, `public/.htaccess` (server-managed, see above), and defensively any `*.sql`,
    `phpinfo.php` or `composer.phar` that reappears.
-2. Uploads the app to the server via SFTP.
+2. Uploads the app to the server with `rsync` over SSH. It never deletes files there.
 3. On the server: snapshots `vendor/`, runs `composer install --no-dev`, applies
    `php8-compat-patch.php` (verified with `--check`), then clears `bootstrap/cache` and the
    compiled views. If any of that fails, the previous `vendor/` is restored automatically.
@@ -296,8 +296,8 @@ once reported success while `composer install` had failed.
 
 See [Dependencies](#dependencies) for the `composer.json` config the install step depends on.
 
-FTP/SSH credentials are stored as GitHub Actions **secrets** (`FTP_SERVER`, `FTP_USERNAME`,
-`FTP_PASSWORD`), not in the repo.
+SSH credentials are stored as GitHub Actions **secrets** (`FTP_SERVER`, `FTP_USERNAME`,
+`DEPLOY_SSH_KEY`), not in the repo. Deploy and Migrate log in with that key, not a password.
 
 ### If a deploy takes the site down
 

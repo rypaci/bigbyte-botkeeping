@@ -22,7 +22,7 @@ jobs:
         run: bash .github/scripts/malware-scan.sh
 
       - name: Remove files that should not be deployed
-        # The SFTP action has no 'exclude' input, so we prune here instead.
+        # The upload step sends everything left here, so we prune first.
         # storage/ and tests/ are kept on the server; .git/.github are CI-only.
         run: |
           rm -rf .git .github storage tests
@@ -30,37 +30,47 @@ jobs:
           # re-adds a dump, a phpinfo or the composer binary, don't ship it.
           rm -f ./*.sql phpinfo.php composer.phar
           # public/.htaccess is server-managed and must NOT be uploaded.
-          # `local_path: "./*"` is a glob: it skips top-level dotfiles, so the
+          # The upload source `./*` is a glob: it skips top-level dotfiles, so the
           # root .htaccess was never deployed - but ./public IS matched, and the
           # recursive upload carries its dotfiles along. The server copy is
           # read-only (malware locked it down on 2026-10-05 after replacing
-          # both .htaccess files with a deny-all block), so SFTP dies
-          # with "remote open(...): Permission denied" and fails the whole
-          # deploy. Pruning it here leaves the server's copy untouched, which is
+          # both .htaccess files with a deny-all block), but rsync writes a new
+          # file and renames it into place, so it could replace even a read-only
+          # copy. Pruning it here leaves the server's copy untouched, which is
           # what we want: both .htaccess files are maintained on the server.
           rm -f public/.htaccess
           echo "--- what will be uploaded ---"
           ls -a
 
-      - name: Deploy via SFTP (code only, no dependencies)
-        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
-        with:
-          username: ${{ secrets.FTP_USERNAME }}
-          server: ${{ secrets.FTP_SERVER }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          port: 22
-          local_path: "./*"
-          remote_path: "/home/bigbyte/public_html/botkeeping"
-          sftp_only: true
-          args: "-o ConnectTimeout=5"
+      - name: Upload code via rsync over SSH (code only, no dependencies)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.FTP_SERVER }}
+          SSH_USER: ${{ secrets.FTP_USERNAME }}
+          # The server's public host key. The upload stops if the
+          # server presents a different one.
+          HOST_KEY: "deploy-server ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDRZ8sSj+c5NGBpaecwT81rX2e0/qiZM+OfJZxCZF5n4"
+        run: |
+          set -euo pipefail
+          [ -n "$SSH_KEY" ] || { echo "::error::DEPLOY_SSH_KEY is not set."; exit 1; }
+          install -m 700 -d ~/.ssh
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key)
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/deploy_known_hosts
+          # No --delete: files are added or updated, never removed.
+          rsync -rltzO --stats \
+            -e "ssh -i $HOME/.ssh/deploy_key -p 22 -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o HostKeyAlias=deploy-server -o UserKnownHostsFile=$HOME/.ssh/deploy_known_hosts" \
+            ./* "$SSH_USER@$SSH_HOST:/home/bigbyte/public_html/botkeeping/"
 
       - name: Install dependencies, patch for PHP 8, clear caches
         id: ssh
-        uses: appleboy/ssh-action@v1.2.2
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.FTP_SERVER }}
           username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # The server's ECDSA host key: this action prefers ECDSA over ED25519.
+          fingerprint: "SHA256:v9qUbgyaDK4ujXJ6iU7LnsxqyZfytRET3842sqrL4/s"
           port: 22
           command_timeout: 15m
           capture_stdout: true
