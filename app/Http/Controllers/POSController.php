@@ -663,23 +663,40 @@ class POSController extends Controller
                 ->whereIn('product_id', $productIds)
                 ->orderBy('variant_name', 'ASC')
                 ->get();
+            $variantIds = [];
             foreach ($variants as $variant) {
-                $variant->reserved_qty = (int) DB::table('inventory_order_reservations')
-                    ->where('variant_id', $variant->id)->sum('quantity');
-                $variant->pos_sold_qty = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
-                    ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variant->id)->sum('qty') : 0;
+                $variantIds[] = (int) $variant->id;
+            }
+            $reservedByVariant = [];
+            if (!empty($variantIds)) {
+                foreach (DB::table('inventory_order_reservations')->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $reservedByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                }
+            }
+            $soldByVariant = [];
+            if (Schema::hasColumn('p_o_s_soldstocks', 'variant_id') && !empty($variantIds)) {
+                foreach (DB::table('p_o_s_soldstocks')->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(qty) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $soldByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                }
+            }
+            foreach ($variants as $variant) {
+                $variant->reserved_qty = isset($reservedByVariant[(int) $variant->id])
+                    ? $reservedByVariant[(int) $variant->id] : 0;
+                $variant->pos_sold_qty = isset($soldByVariant[(int) $variant->id])
+                    ? $soldByVariant[(int) $variant->id] : 0;
                 $variant->stock_qty = max(0, (int) $variant->stock_qty - $variant->reserved_qty - $variant->pos_sold_qty);
                 $variantStockByProduct[$variant->product_id][] = $variant;
             }
         }
 
-        $overAlltotal  = Product::from('products as prod')
-        ->leftjoin('vendors', 'vendors.id', '=', 'prod.vendor_id')
-        ->select(DB::raw("prod.*, vendors.*, prod.id as pro_id, $sold_qty, $total_added_qty, $reserved_qty"))
-        ->where('prod.inventory_status', '=', 'Active')
-        ->orderBy('prod.name', 'ASC')
-        ->orderBy('prod.sr_priority', 'ASC')
-        ->get();
+        $overAlltotal = DB::table('products as prod')
+            ->select(DB::raw("prod.cost_price, prod.price, $sold_qty"))
+            ->where('prod.inventory_status', '=', 'Active')
+            ->get();
 
         $total_cost_price = 0;
         $total_selling_price = 0;
@@ -952,21 +969,60 @@ class POSController extends Controller
                 ->get(['p.id', 'p.name', 'p.price as product_price', 'pv.id as variant_id', 'pv.variant_name', 'pv.price_override', 'pv.stock_qty']);
         }
 
+        $addedByProduct = [];
+        $usedByProduct = [];
+        if (!empty($parentIds)) {
+            foreach (DB::table('inventories')->whereIn('pro_id', $parentIds)
+                ->select('pro_id', DB::raw('SUM(added_qty) as quantity'))
+                ->groupBy('pro_id')->get() as $row) {
+                $addedByProduct[(int) $row->pro_id] = (float) $row->quantity;
+            }
+            foreach (DB::table('products as prod')->whereIn('prod.id', $parentIds)
+                ->select('prod.id', DB::raw(Product::plainSoldQtySql('prod') . ' as used_qty'))
+                ->get() as $row) {
+                $usedByProduct[(int) $row->id] = (float) $row->used_qty;
+            }
+        }
+
+        $variantIds = [];
+        foreach ($variants as $variant) {
+            $variantIds[] = (int) $variant->variant_id;
+        }
+        $reservedByVariant = [];
+        $soldByVariant = [];
+        if (!empty($variantIds)) {
+            if (Schema::hasTable('inventory_order_reservations') && Schema::hasColumn('inventory_order_reservations', 'variant_id')) {
+                foreach (DB::table('inventory_order_reservations')->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $reservedByVariant[(int) $row->variant_id] = (float) $row->quantity;
+                }
+            }
+            foreach (DB::table('p_o_s_soldstocks')->whereIn('variant_id', $variantIds)
+                ->select('variant_id', DB::raw('SUM(qty) as quantity'))
+                ->groupBy('variant_id')->get() as $row) {
+                $soldByVariant[(int) $row->variant_id] = (float) $row->quantity;
+            }
+        }
+
         foreach ($products as $product) {
-            // The plain product is sellable alongside its size variants; its
-            // stock excludes rows recorded against a variant.
-            $available = $this->posProductAvailableStock($product->id);
+            $productId = (int) $product->id;
+            $available = (isset($addedByProduct[$productId]) ? $addedByProduct[$productId] : 0) -
+                (isset($usedByProduct[$productId]) ? $usedByProduct[$productId] : 0);
             $response[] = [
-                'id' => (int) $product->id, 'variant_id' => null,
+                'id' => $productId, 'variant_id' => null,
                 'label' => $product->name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $product->name,
             ];
         }
 
         foreach ($variants as $variant) {
-            $available = $this->posVariantAvailableStock($variant->variant_id, $variant->stock_qty);
+            $variantId = (int) $variant->variant_id;
+            $available = (float) $variant->stock_qty -
+                (isset($soldByVariant[$variantId]) ? $soldByVariant[$variantId] : 0) -
+                (isset($reservedByVariant[$variantId]) ? $reservedByVariant[$variantId] : 0);
             $response[] = [
-                'id' => (int) $variant->id, 'variant_id' => (int) $variant->variant_id,
+                'id' => (int) $variant->id, 'variant_id' => $variantId,
                 'variant_name' => $variant->variant_name,
                 'label' => $variant->name . ' - ' . $variant->variant_name . ' - ' . max(0, $available) . ' in stock',
                 'value' => $variant->name . ' - ' . $variant->variant_name,

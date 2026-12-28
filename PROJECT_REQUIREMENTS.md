@@ -1,6 +1,6 @@
 # BigByte Project Requirements and Working Context
 
-Last reviewed: 2026-12-23
+Last reviewed: 2026-12-28
 
 This file records the user's persistent project preferences and the requirements established in this workspace. Treat it as living project context and update it when the user changes a requirement.
 
@@ -13,8 +13,8 @@ This file records the user's persistent project preferences and the requirements
 ## Versions and compatibility
 
 - Web uses Laravel Framework `5.2.*` (from `composer.json`). Use Laravel 5.2 compatible APIs and validation rules. In particular, do not use later validation rules such as `nullable`; database query `get()` and `pluck()` results may be arrays rather than Collections.
-- App `pubspec.yaml` version currently reads `1.2.1+10`; SDK constraint is `^3.7.2`.
-- Branch snapshot on 2026-12-23: Web `fix/web-shop-role-visibility`; App `feature/app-workflow-updates`. Branch names can change; check Git before branch-sensitive work.
+- App `pubspec.yaml` version currently reads `1.2.2+11`; SDK constraint is `^3.7.2`.
+- Branch snapshot on 2026-12-28: Web `fix/web-shop-role-visibility`; App `feature/app-workflow-updates`. Branch names can change; check Git before branch-sensitive work.
 - Keep DM Sans as the visual font in both projects unless the user asks otherwise.
 
 ## Local development setup
@@ -31,11 +31,33 @@ flutter run -d chrome --dart-define=BOTKEEPING_API_URL=http://127.0.0.1:8000
 
 XAMPP Apache and MySQL may be running in the background. MySQL is used by Laravel; `artisan serve` serves the Laravel app. Keep local Flutter-to-Laravel CORS working, including preflight headers `Authorization`, `Cache-Control`, `Content-Type`, and `Pragma`. Binary file responses must receive headers via the Symfony response headers bag, not Laravel's `header()` method.
 
+## App roles, Firebase, and monitoring
+
+- The App is Flutter and serves both smart water monitoring / pond management and Botkeeping shop/order workflows. Keep these domains working together without treating either as the whole app.
+- Firebase Authentication identifies users. Firestore `users/{uid}` profiles provide role and profile data; users without a role default to `customer`. Roles include customer, subscriber, farm operator, branch manager, and admin.
+- Realtime Database provides ESP32 device and sensor data. Device access must remain scoped to assigned modules where rules support it. Do not assume UI role checks replace database rules. Some global sensor/device paths may remain broadly readable to authenticated clients.
+- Subscribers monitor assigned online devices, sensor history/diagnostics, and pump controls. Automatic/manual controls require an assigned online device; manual controls are available in Manual mode. Missing/invalid pH or salinity should display as `N/A`. Ammonia Risk Estimate is a derived indicator from pH, temperature, and species profile, not a direct ammonia sensor.
+- Shared water-level thresholds: low/refill below 80%, normal/refill stop at 95%, overflow at 100%. Keep dashboard colors and ESP32 settings aligned with these thresholds.
+- Sensor/device work must preserve BLE/WiFi ESP32 compatibility and follow `bigbyte-smart-water-monitoring/docs/ESP32_SETUP.md` before changing firmware or pairing instructions.
+- Keep the committed Firebase project configuration. Do not replace it with a new project config for routine work. Profile/module assignment works without Cloud Functions; Auth email changes and account deletion require the optional management Cloud Function and Blaze plan. Unpair/transfer owned modules before deleting an account.
+
+## App and Web integration boundaries
+
+- Laravel SQL is the source of truth for Botkeeping catalog/inventory, order records, POS, and navigation preferences. Flutter accesses these through the Laravel API; never add Flutter-side MySQL access or copy SQL orders into Firestore.
+- Firebase Auth plus the Firestore role profile authenticates App API requests. Hosted inventory writes verify the Firebase admin. Local inventory bypass is restricted to loopback when `BOTKEEPING_INVENTORY_ALLOW_LOCAL_DEV=true`; keep it false on hosted servers.
+- Order images are stored privately by the Botkeeping server and served through authenticated API access. Firebase Storage is not used for order photos.
+- The App's admin POS is for catalog browsing/editing and stock additions; it does not record sales. Subscribers retain their customer-facing Shop and Your Orders flow alongside the Farm Shop and Inventory tabs.
+- Navigation preferences live in Botkeeping SQL, keyed by user and role. Keep role catalogs/defaults aligned with `lib/navigation_catalog.dart`; changing active role must clear stale role-specific preferences.
+- Release builds use the hosted Botkeeping HTTPS origin by default; local Chrome uses `127.0.0.1:8000`, Android emulator uses `10.0.2.2:8000`, and physical devices need the PC LAN address. Never put database credentials in Flutter.
+- App release version is in `pubspec.yaml`. For tagged Android releases, bump marketing version and monotonically increasing build number first, merge the bump to `main`, then tag that matching version. Merging to `main` alone does not ship; a pushed version tag triggers distribution. Do not push or publish without explicit user instruction.
+
 ## Orders and authorization
 
 - Staff order dashboards in App and Web play the supplied `new order ding.mp3` once for each pending order on first load in a signed-in session, and once when a newly submitted order is detected while the session remains active. Browser autoplay restrictions should queue the sound until the next user interaction rather than dropping it.
+- On Android, the App also posts a system notification for each pending (`submitted`) order detected by signed-in farm operator and subscriber accounts, including pending orders on initial load and newly detected orders during the active session. This uses the App's order polling; delivery is not guaranteed while the app is fully closed or force-stopped.
 - Orders are shared between App and Web through Botkeeping's SQL order records and the App order API. An override saved on either side must be visible in both.
-- Admin, branch manager, farm operator, and subscriber can override orders according to the user's stated role permissions. Subscriber can override pending and ongoing orders and perform the requested delivery/Maxim payment workflow; subscriber status changes must follow the permitted order workflow. Admin and branch manager can confirm customer and delivery payment proofs. Farm operator handles order approval and farm steps. Preserve role-specific actions and server-side authorization; a UI-only permission is insufficient.
+- Order conversations are scoped to one order and are text-only. The customer and assigned farm operator or subscriber can send messages while the order is active. Status changes appear in the conversation and count as unread messages. Admins and branch managers can read conversations for pending, ongoing, and delivered orders; their access is read-only and does not claim an order or mark participant messages as read.
+- Admin, branch manager, farm operator, and subscriber can override orders according to the user's stated role permissions. Subscribers can override pending and ongoing orders and perform the requested delivery/Maxim payment workflow; subscriber status changes must follow the permitted order workflow. Admin and branch manager can confirm customer and delivery payment proofs. Farm operators and subscribers handle order approvals and farm steps. Preserve role-specific actions and server-side authorization; a UI-only permission is insufficient.
 - Admin and branch manager have full-detail/status override capability as allowed by existing workflow rules. Farm operator and subscriber can edit order details, items, and price within their allowed pending/ongoing states. Do not let invalid transitions or closed orders be reopened accidentally.
 - Full override includes customer name/contact, fulfillment, payment method, delivery address, customer note, item quantities, adding/removing items, total, and (for roles permitted) status.
 - The App override item picker uses current active Shop inventory, shows available stock and variants, prevents over-adding, uses a trash icon to remove items, and closes after Add; tap `+` to reopen it. Keep its controls within the mobile dialog without horizontal overflow.
@@ -64,6 +86,7 @@ XAMPP Apache and MySQL may be running in the background. MySQL is used by Larave
 - Keep existing Bigbyte theme colors. Override buttons use the requested light brown treatment.
 - In mobile Shop cards/details, center and size product photos deliberately; keep wording away from dialog edges and place close controls where requested. Preserve the top-right X close button and any requested separate Close action.
 - Avoid clipped/overflowing text and controls in order dialogs and tables.
+- Account tabs should load on first visit and preserve their state when users switch tabs. Keep inactive tabs from doing unnecessary work where their existing live data flow allows it.
 
 ## Collaboration and delivery preferences
 

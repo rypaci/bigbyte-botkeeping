@@ -46,7 +46,7 @@
 <div class="content-wrapper bigbyte-order-history">
     <section class="content-header">
         <h1>Orders</h1>
-        <p>Customer and subscriber app orders plus walk-in sales recorded by farm operators.</p>
+        <p>Customer and subscriber app orders, plus walk-in sales recorded by farm operators and subscribers.</p>
     </section>
 
     <section class="content">

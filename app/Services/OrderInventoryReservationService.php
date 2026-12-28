@@ -42,18 +42,26 @@ class OrderInventoryReservationService
             }
         }
 
-        $otherReservations = DB::table('inventory_order_reservations')
-            ->where('order_id', '<>', $orderId)->get();
         $reservedProducts = [];
+        foreach (DB::table('inventory_order_reservations')
+            ->where('order_id', '<>', $orderId)->whereIn('product_id', $productIds)
+            ->select('product_id', DB::raw('SUM(quantity) as quantity'))
+            ->groupBy('product_id')->get() as $reservation) {
+            $reservedProducts[(int) $reservation->product_id] = (int) $reservation->quantity;
+        }
+        $variantIds = [];
+        foreach ($items as $item) {
+            if (!empty($item->variant_id)) {
+                $variantIds[] = (int) $item->variant_id;
+            }
+        }
         $reservedVariants = [];
-        foreach ($otherReservations as $reservation) {
-            $pid = (int) $reservation->product_id;
-            $reservedProducts[$pid] = isset($reservedProducts[$pid])
-                ? $reservedProducts[$pid] + (int) $reservation->quantity : (int) $reservation->quantity;
-            if (!empty($reservation->variant_id)) {
-                $vid = (int) $reservation->variant_id;
-                $reservedVariants[$vid] = isset($reservedVariants[$vid])
-                    ? $reservedVariants[$vid] + (int) $reservation->quantity : (int) $reservation->quantity;
+        if (!empty($variantIds)) {
+            foreach (DB::table('inventory_order_reservations')
+                ->where('order_id', '<>', $orderId)->whereIn('variant_id', array_values(array_unique($variantIds)))
+                ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
+                ->groupBy('variant_id')->get() as $reservation) {
+                $reservedVariants[(int) $reservation->variant_id] = (int) $reservation->quantity;
             }
         }
 

@@ -97,18 +97,41 @@ class BigbyteAppController extends Controller
                 ->whereIn('product_id', $productIds)
                 ->orderBy('variant_name', 'asc')
                 ->get(['id', 'product_id', 'variant_name', 'price_override', 'stock_qty']))
-                ->map(function ($variant) {
-                    $reserved = Schema::hasTable('inventory_order_reservations')
-                        ? (int) DB::table('inventory_order_reservations')->where('variant_id', $variant->id)->sum('quantity')
-                        : 0;
-                    $posSold = Schema::hasColumn('p_o_s_soldstocks', 'variant_id')
-                        ? (int) DB::table('p_o_s_soldstocks')->where('variant_id', $variant->id)->sum('qty')
-                        : 0;
-                    $variant->stock_qty = max(0, (int) $variant->stock_qty - $reserved - $posSold);
-                    return $variant;
-                })
                 ->groupBy('product_id')
             : collect();
+        if ($variantsByProduct->isNotEmpty()) {
+            $variantIds = [];
+            foreach ($variantsByProduct as $variants) {
+                foreach ($variants as $variant) {
+                    $variantIds[] = (int) $variant->id;
+                }
+            }
+            $reservedByVariant = [];
+            if (Schema::hasTable('inventory_order_reservations')) {
+                foreach (DB::table('inventory_order_reservations')->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(quantity) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $reservedByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                }
+            }
+            $soldByVariant = [];
+            if (Schema::hasColumn('p_o_s_soldstocks', 'variant_id')) {
+                foreach (DB::table('p_o_s_soldstocks')->whereIn('variant_id', $variantIds)
+                    ->select('variant_id', DB::raw('SUM(qty) as quantity'))
+                    ->groupBy('variant_id')->get() as $row) {
+                    $soldByVariant[(int) $row->variant_id] = (int) $row->quantity;
+                }
+            }
+            foreach ($variantsByProduct as $variants) {
+                foreach ($variants as $variant) {
+                    $reserved = isset($reservedByVariant[(int) $variant->id])
+                        ? $reservedByVariant[(int) $variant->id] : 0;
+                    $posSold = isset($soldByVariant[(int) $variant->id])
+                        ? $soldByVariant[(int) $variant->id] : 0;
+                    $variant->stock_qty = max(0, (int) $variant->stock_qty - $reserved - $posSold);
+                }
+            }
+        }
 
         return view('bigbyte-app.shop', compact(
             'products', 'imagesByProduct', 'variantsByProduct', 'status', 'search'
@@ -568,9 +591,26 @@ class BigbyteAppController extends Controller
         }
 
         $canOverrideOrderPrices = Auth::user() && Auth::user()->hasRole('admin');
+        $completedOrderMessages = collect();
+        $adminConversationStatuses = [
+            'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
+            'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
+            'delivery_payment_received', 'out_for_delivery', 'delivered',
+        ];
+        $canViewCompletedConversation = Auth::user() && (
+            (Auth::user()->hasRole('admin') && in_array($order->status, $adminConversationStatuses, true)) ||
+            (Auth::user()->hasRole('branch_manager') && in_array($order->status, $adminConversationStatuses, true))
+        );
+        if ($canViewCompletedConversation && Schema::hasTable('botkeeping_order_messages')) {
+            $completedOrderMessages = DB::table('botkeeping_order_messages')
+                ->where('order_id', $orderId)
+                ->orderBy('id', 'asc')
+                ->get();
+        }
 
         return $this->renderOrderPage('bigbyte-app.order-show', compact(
-            'order', 'items', 'canOverrideOrderPrices'
+            'order', 'items', 'canOverrideOrderPrices', 'completedOrderMessages',
+            'canViewCompletedConversation'
         ), 'order detail rendering');
     }
 
@@ -1619,6 +1659,15 @@ class BigbyteAppController extends Controller
                     'cancellation_note' => $cancellationNote,
                     'updated_at' => $cancelledAt,
                 ]);
+                (new \App\Services\OrderConversationService())->recordStatusTransition(
+                    $orderId,
+                    isset($lockedOrder->order_source) ? $lockedOrder->order_source : 'online',
+                    $lockedOrder->status,
+                    'cancelled',
+                    $lockedOrder->customer_uid,
+                    isset($lockedOrder->approved_by_uid) ? $lockedOrder->approved_by_uid : null,
+                    (string) Auth::id()
+                );
             });
         } catch (\RuntimeException $error) {
             return redirect('bigbyte-app/order-history')
@@ -1732,7 +1781,7 @@ class BigbyteAppController extends Controller
         }
 
         try {
-            $result = DB::transaction(function () use ($request, $orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $removedItemIds, $addedItems, $catalogByKey, $overrideStatus, $detailFields, $hasDetailChanges) {
+            $result = DB::transaction(function () use ($request, $orderId, $value, $clearOverride, $selectedItemIds, $itemQuantities, $removedItemIds, $addedItems, $catalogByKey, $overrideStatus, $detailFields, $hasDetailChanges, $user) {
                 $order = DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)
                     ->lockForUpdate()
@@ -1900,6 +1949,17 @@ class BigbyteAppController extends Controller
                 DB::table('botkeeping_orders')
                     ->where('firestore_order_id', $orderId)
                     ->update($orderUpdates);
+                if (isset($orderUpdates['status']) && $orderUpdates['status'] !== $order->status) {
+                    (new \App\Services\OrderConversationService())->recordStatusTransition(
+                        $orderId,
+                        isset($order->order_source) ? $order->order_source : 'online',
+                        $order->status,
+                        $orderUpdates['status'],
+                        $order->customer_uid,
+                        isset($order->approved_by_uid) ? $order->approved_by_uid : null,
+                        $user ? (string) $user->id : ''
+                    );
+                }
 
                 return [
                     'total' => isset($total) ? $total : (float) $order->total,

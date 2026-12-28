@@ -8,7 +8,7 @@
 <div class="content-wrapper">
     <section class="content-header">
         <h1>Stock Requests</h1>
-        <p>Farm-operator stock requests from the Bigbyte app. Approving a request adds stock to Botkeeping inventory.</p>
+        <p>Farm-operator and subscriber stock requests from the Bigbyte app. Approving a request adds stock to Botkeeping inventory.</p>
     </section>
 
     <section class="content">
