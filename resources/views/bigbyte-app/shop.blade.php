@@ -15,14 +15,14 @@
             width: 100%;
             min-height: 480px;
             margin-bottom: 0;
-            overflow: hidden;
+            overflow: visible;
             border: 1px solid #d5dce5;
             border-radius: 16px;
             box-shadow: 0 2px 8px rgba(32, 60, 150, 0.08);
         }
-        .bigbyte-shop-image { flex: 0 0 210px; height: 210px; display: flex; align-items: center; justify-content: center; background: #e8eef3; overflow: hidden; }
+        .bigbyte-shop-image { flex: 0 0 210px; height: 210px; display: flex; align-items: center; justify-content: center; background: #e8eef3; overflow: hidden; border-radius: 15px 15px 0 0; }
         .bigbyte-shop-image img { width: 100%; height: 100%; object-fit: cover; }
-        .bigbyte-shop-image img.bigbyte-shop-no-image { object-fit: contain; padding: 10px; }
+        .bigbyte-shop-image img.bigbyte-shop-no-image { object-fit: contain; padding: 0; background: #fff; border: 1px solid #d5dce5; }
         .bigbyte-shop-placeholder { color: #718096; text-align: center; }
         .bigbyte-shop-placeholder i { display: block; font-size: 38px; margin-bottom: 6px; }
         .bigbyte-shop-card .box-body { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: column; }
@@ -36,6 +36,7 @@
         .bigbyte-shop-search { display: flex; justify-content: flex-end; align-items: center; margin: 8px 0; }
         .bigbyte-shop-edit-menu { min-width: 230px; padding: 6px; }
         .bigbyte-shop-edit-menu li a { margin: 3px 0; padding: 10px 12px; border: 1px solid #d5dce5; border-radius: 8px; }
+        .bigbyte-shop-card .btn-group.open { z-index: 1001; }
     </style>
 @endsection
 
