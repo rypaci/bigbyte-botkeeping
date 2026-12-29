@@ -112,8 +112,14 @@ class BigbyteAppController extends Controller
                     ->where('gi.group_id', $groupItem->group_id)
                     ->orderBy('gi.sort_order', 'asc')
                     ->get(['member.id', 'member.name']);
-                $groupItem->member_ids = $members->pluck('id')->map(function ($id) { return (int) $id; })->all();
-                $groupItem->member_names = $members->pluck('name')->all();
+                $memberIds = [];
+                $memberNames = [];
+                foreach ($members as $member) {
+                    $memberIds[] = (int) $member->id;
+                    $memberNames[] = $member->name;
+                }
+                $groupItem->member_ids = $memberIds;
+                $groupItem->member_names = $memberNames;
                 $groupItem->combined_stock = 0;
                 foreach ($groupItem->member_ids as $memberId) {
                     $groupItem->combined_stock += (int) DB::table('products as p')
