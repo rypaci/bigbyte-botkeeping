@@ -73,6 +73,14 @@ class BigbyteAppController extends Controller
             )
             ->where('p.inventory_status', $status)
             ->orderBy('p.name', 'asc');
+        $shopGroupsReady = Schema::hasTable('shop_product_display_groups') &&
+            Schema::hasTable('shop_product_display_group_items') &&
+            Schema::hasColumn('shop_product_display_groups', 'display_photo_product_id');
+        if ($shopGroupsReady) {
+            // sort_order zero is the representative; other members remain
+            // editable through that representative and are hidden from cards.
+            $productQuery->whereRaw('p.id NOT IN (SELECT product_id FROM shop_product_display_group_items WHERE sort_order > 0)');
+        }
         if ($search !== '') {
             $like = '%' . $search . '%';
             $productQuery->where(function ($query) use ($like) {
@@ -90,7 +98,40 @@ class BigbyteAppController extends Controller
             'search' => $search,
         ]);
 
+        $shopGroupsByProduct = collect();
+        if ($shopGroupsReady && $products->count()) {
+            $pageProductIds = $products->pluck('id')->all();
+            $groupItems = DB::table('shop_product_display_group_items as gi')
+                ->join('shop_product_display_groups as g', 'g.id', '=', 'gi.group_id')
+                ->whereIn('gi.product_id', $pageProductIds)
+                ->orderBy('gi.sort_order', 'asc')
+                ->get(['gi.product_id', 'gi.group_id', 'g.display_title', 'g.display_description', 'g.display_price', 'g.display_photo_product_id']);
+            foreach ($groupItems as $groupItem) {
+                $members = DB::table('shop_product_display_group_items as gi')
+                    ->join('products as member', 'member.id', '=', 'gi.product_id')
+                    ->where('gi.group_id', $groupItem->group_id)
+                    ->orderBy('gi.sort_order', 'asc')
+                    ->get(['member.id', 'member.name']);
+                $groupItem->member_ids = $members->pluck('id')->map(function ($id) { return (int) $id; })->all();
+                $groupItem->member_names = $members->pluck('name')->all();
+                $groupItem->combined_stock = 0;
+                foreach ($groupItem->member_ids as $memberId) {
+                    $groupItem->combined_stock += (int) DB::table('products as p')
+                        ->where('p.id', $memberId)
+                        ->select(DB::raw(substr($stockRemainingExpr, 0, -strlen(' as stock_remaining')) . ' as stock_remaining'))
+                        ->value('stock_remaining');
+                }
+                $shopGroupsByProduct->put((int) $groupItem->product_id, $groupItem);
+            }
+        }
+
         $productIds = $products->pluck('id')->all();
+        foreach ($shopGroupsByProduct as $groupItem) {
+            if ((int) $groupItem->display_photo_product_id > 0) {
+                $productIds[] = (int) $groupItem->display_photo_product_id;
+            }
+        }
+        $productIds = array_values(array_unique($productIds));
         $imagesByProduct = empty($productIds)
             ? collect()
             : \App\AllImages::where('keys', 'prod_img')
@@ -144,7 +185,7 @@ class BigbyteAppController extends Controller
         }
 
         return view('bigbyte-app.shop', compact(
-            'products', 'imagesByProduct', 'variantsByProduct', 'status', 'search'
+            'products', 'imagesByProduct', 'variantsByProduct', 'shopGroupsByProduct', 'status', 'search'
         ));
     }
 
@@ -187,9 +228,54 @@ class BigbyteAppController extends Controller
                 ->all()
             : [];
 
+        $shopGroupsReady = Schema::hasTable('shop_product_display_groups') &&
+            Schema::hasTable('shop_product_display_group_items') &&
+            Schema::hasColumn('shop_product_display_groups', 'display_photo_product_id');
+        $currentShopGroupItem = $shopGroupsReady
+            ? DB::table('shop_product_display_group_items')->where('product_id', (int) $id)->first()
+            : null;
+        $shopDisplayGroup = $shopGroupsReady && $currentShopGroupItem
+            ? DB::table('shop_product_display_groups')->where('id', $currentShopGroupItem->group_id)->first()
+            : null;
+        $shopGroupProductIds = $shopGroupsReady && $currentShopGroupItem
+            ? array_map('intval', DB::table('shop_product_display_group_items')
+                ->where('group_id', $currentShopGroupItem->group_id)->orderBy('sort_order')->pluck('product_id'))
+            : [(int) $id];
+        $shopGroupCandidates = collect();
+        $shopPhotoProducts = collect();
+        $shopPhotoImages = collect();
+        if ($shopGroupsReady) {
+            $shopGroupCandidates = DB::table('products as p')
+                ->where('p.id', '!=', (int) $id)
+                ->where(function ($query) use ($currentShopGroupItem) {
+                    $query->where(function ($available) {
+                        $available->where('p.inventory_status', 'Active')
+                            ->whereRaw('p.id NOT IN (SELECT product_id FROM shop_product_display_group_items)');
+                    });
+                    if ($currentShopGroupItem) {
+                        $query->orWhereIn('p.id', DB::table('shop_product_display_group_items')
+                            ->where('group_id', $currentShopGroupItem->group_id)->select('product_id'));
+                    }
+                })
+                ->orderBy('p.name')->get(['p.id', 'p.name', 'p.price', 'p.inventory_status']);
+            $shopPhotoProducts = DB::table('products')->orderBy('name')->get(['id', 'name']);
+            $shopPhotoProductIds = array_map(function ($photoProduct) {
+                return (int) $photoProduct->id;
+            }, $shopPhotoProducts);
+            $shopPhotoImages = \App\AllImages::where('keys', 'prod_img')
+                ->whereIn('foreign_id', $shopPhotoProductIds)
+                ->orderBy('id', 'desc')->get()
+                ->filter(function ($image) {
+                    return $image->image_name &&
+                        File::exists(public_path('uploads/images/' . $image->image_name));
+                })->groupBy('foreign_id');
+        }
+
         return view('bigbyte-app.edit-product', compact(
             'product', 'variants', 'variantsReady', 'vendors', 'activeProducts',
-            'recommendationsReady', 'selectedRecommendationIds', 'productImage'
+            'recommendationsReady', 'selectedRecommendationIds', 'productImage',
+            'shopGroupsReady', 'shopDisplayGroup', 'shopGroupProductIds',
+            'shopGroupCandidates', 'shopPhotoProducts', 'shopPhotoImages'
         ));
     }
 
@@ -218,6 +304,12 @@ class BigbyteAppController extends Controller
             'recommended_product_ids' => 'sometimes|array',
             'recommended_product_ids.*' => 'integer|exists:products,id',
             'product_image' => 'sometimes|image|mimes:jpeg,jpg,png,gif,webp|max:5120',
+            'shop_group_submitted' => 'sometimes|in:1',
+            'shop_group_product_ids' => 'sometimes|array',
+            'shop_group_product_ids.*' => 'integer|exists:products,id',
+            'shop_display_title' => 'sometimes|string|max:255',
+            'shop_display_description' => 'sometimes|string|max:255',
+            'shop_display_photo_product_id' => 'sometimes|integer|exists:products,id',
         ]);
 
         if ($validator->fails()) {
@@ -287,9 +379,64 @@ class BigbyteAppController extends Controller
             }
         }
 
+        $shopGroupInput = null;
+        if ($request->has('shop_group_submitted')) {
+            if (!Schema::hasTable('shop_product_display_groups') ||
+                !Schema::hasTable('shop_product_display_group_items') ||
+                !Schema::hasColumn('shop_product_display_groups', 'display_photo_product_id')) {
+                return redirect()->back()->withInput()->withErrors([
+                    'shop_group_product_ids' => 'Merged shop cards are not configured. Run the Botkeeping database migrations first.',
+                ]);
+            }
+            $shopGroupProductIds = array_values(array_unique(array_map(
+                'intval',
+                (array) $request->input('shop_group_product_ids', [])
+            )));
+            if (!in_array((int) $id, $shopGroupProductIds, true)) {
+                return redirect()->back()->withInput()->withErrors([
+                    'shop_group_product_ids' => 'The current product must remain in its merged shop card.',
+                ]);
+            }
+            $currentGroupItem = DB::table('shop_product_display_group_items')
+                ->where('product_id', (int) $id)->first();
+            $membershipQuery = DB::table('shop_product_display_group_items')
+                ->whereIn('product_id', $shopGroupProductIds);
+            if ($currentGroupItem) {
+                $membershipQuery->where('group_id', '!=', (int) $currentGroupItem->group_id);
+            }
+            if ($membershipQuery->exists()) {
+                return redirect()->back()->withInput()->withErrors([
+                    'shop_group_product_ids' => 'A selected product already belongs to another merged shop card.',
+                ]);
+            }
+            $displayPrice = $request->input('shop_display_price');
+            if ($displayPrice !== null && $displayPrice !== '' &&
+                (!is_numeric($displayPrice) || (float) $displayPrice < 0 ||
+                    (float) $displayPrice > 99999999.99)) {
+                return redirect()->back()->withInput()->withErrors([
+                    'shop_display_price' => 'Enter a valid display price.',
+                ]);
+            }
+            if (count($shopGroupProductIds) > 1 &&
+                trim((string) $request->input('shop_display_title', '')) === '') {
+                return redirect()->back()->withInput()->withErrors([
+                    'shop_display_title' => 'Enter a title for the merged shop card.',
+                ]);
+            }
+            $displayPhotoProductId = (int) $request->input('shop_display_photo_product_id', $id);
+            $shopGroupInput = [
+                'product_ids' => $shopGroupProductIds,
+                'existing_group_id' => $currentGroupItem ? (int) $currentGroupItem->group_id : null,
+                'display_title' => trim((string) $request->input('shop_display_title', $product->name)),
+                'display_description' => trim((string) $request->input('shop_display_description', '')),
+                'display_price' => $displayPrice === '' ? null : $displayPrice,
+                'display_photo_product_id' => $displayPhotoProductId,
+            ];
+        }
+
         DB::transaction(function () use (
             $request, $product, $id, $variantsReady, $hasVariants,
-            $updateRecommendations, $recommendationIds
+            $updateRecommendations, $recommendationIds, $shopGroupInput
         ) {
             $product->name = trim($request->input('name'));
             $product->description = trim((string) $request->input('description', ''));
@@ -343,6 +490,42 @@ class BigbyteAppController extends Controller
                         'created_at' => $now,
                         'updated_at' => $now,
                     ]);
+                }
+            }
+
+            if ($shopGroupInput !== null) {
+                $now = date('Y-m-d H:i:s');
+                $groupId = $shopGroupInput['existing_group_id'];
+                $productIds = $shopGroupInput['product_ids'];
+                if (count($productIds) < 2) {
+                    if ($groupId) {
+                        DB::table('shop_product_display_group_items')->where('group_id', $groupId)->delete();
+                        DB::table('shop_product_display_groups')->where('id', $groupId)->delete();
+                    }
+                } else {
+                    $groupValues = [
+                        'display_title' => $shopGroupInput['display_title'],
+                        'display_description' => $shopGroupInput['display_description'],
+                        'display_price' => $shopGroupInput['display_price'],
+                        'display_photo_product_id' => $shopGroupInput['display_photo_product_id'],
+                        'updated_at' => $now,
+                    ];
+                    if ($groupId) {
+                        DB::table('shop_product_display_groups')->where('id', $groupId)->update($groupValues);
+                    } else {
+                        $groupValues['created_at'] = $now;
+                        $groupId = DB::table('shop_product_display_groups')->insertGetId($groupValues);
+                    }
+                    DB::table('shop_product_display_group_items')->where('group_id', $groupId)->delete();
+                    foreach ($productIds as $position => $productId) {
+                        DB::table('shop_product_display_group_items')->insert([
+                            'group_id' => $groupId,
+                            'product_id' => $productId,
+                            'sort_order' => $position,
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                    }
                 }
             }
         });

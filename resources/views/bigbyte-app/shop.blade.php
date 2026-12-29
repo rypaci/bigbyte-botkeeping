@@ -34,6 +34,8 @@
         .bigbyte-shop-card .box-footer { min-height: 70px; margin-top: auto; padding: 15px; border-top: 1px solid #edf0f4; border-radius: 0 0 16px 16px; }
         .bigbyte-shop-content { padding-top: 8px; }
         .bigbyte-shop-search { display: flex; justify-content: flex-end; align-items: center; margin: 8px 0; }
+        .bigbyte-shop-edit-menu { min-width: 230px; padding: 6px; }
+        .bigbyte-shop-edit-menu li a { margin: 3px 0; padding: 10px 12px; border: 1px solid #d5dce5; border-radius: 8px; }
     </style>
 @endsection
 
@@ -80,27 +82,38 @@
         <div class="row bigbyte-shop-grid">
             @forelse($products as $product)
                 @php
-                    $productImages = $imagesByProduct->get($product->id);
+                    $shopGroup = $shopGroupsByProduct->get((int) $product->id);
+                    $photoProductId = $shopGroup && (int) $shopGroup->display_photo_product_id > 0
+                        ? (int) $shopGroup->display_photo_product_id
+                        : (int) $product->id;
+                    $productImages = $imagesByProduct->get($photoProductId);
                     $productImage = $productImages ? $productImages->first() : null;
                     $variants = $variantsByProduct->get($product->id, collect());
                     $supplier = trim(($product->company_name ?: trim(($product->first_name ?: '') . ' ' . ($product->last_name ?: ''))));
+                    $cardTitle = $shopGroup && trim((string) $shopGroup->display_title) !== '' ? $shopGroup->display_title : $product->name;
+                    $cardPrice = $shopGroup && $shopGroup->display_price !== null ? $shopGroup->display_price : $product->price;
                 @endphp
                 <div class="col-lg-3 col-md-4 col-sm-6 col-xs-12">
                     <div class="box box-default bigbyte-shop-card">
                         <div class="bigbyte-shop-image">
                             @if($productImage && $productImage->image_name)
                                 <img src="{{ url('api/v1/product-images/' . $productImage->id) }}"
-                                     alt="{{ $product->name }}"
+                                     alt="{{ $cardTitle }}"
                                      onerror="this.onerror=null;this.src='{{ asset('images/no_image.jpg') }}';this.classList.add('bigbyte-shop-no-image');this.alt='No image uploaded';">
                             @else
                                 <img class="bigbyte-shop-no-image" src="{{ asset('images/no_image.jpg') }}" alt="No image uploaded">
                             @endif
                         </div>
                         <div class="box-body">
-                            <h3 title="{{ $product->name }}">{{ $product->name }}</h3>
-                            <div class="bigbyte-shop-price">&#8369;{{ number_format((float) $product->price, 2) }}</div>
+                            <h3 title="{{ $cardTitle }}">{{ $cardTitle }}</h3>
+                            @if($shopGroup && trim((string) $shopGroup->display_description) !== '')
+                                <p class="text-muted" style="min-height: 0; margin: -6px 0 8px;">{{ $shopGroup->display_description }}</p>
+                            @endif
+                            <div class="bigbyte-shop-price">&#8369;{{ number_format((float) $cardPrice, 2) }}</div>
                             <div class="text-muted small" style="margin: 8px 0;">
-                                @if((bool) $product->has_variants)
+                                @if($shopGroup)
+                                    {{ max(0, (int) $shopGroup->combined_stock) }} combined stock
+                                @elseif((bool) $product->has_variants)
                                     Stock shown per size
                                 @else
                                     {{ max(0, (int) $product->stock_remaining) }} in stock
@@ -112,7 +125,13 @@
                                     {{ $product->inventory_status ?: 'Unknown' }}
                                 </span>
                             </div>
-                            @if((bool) $product->has_variants && $variants->count())
+                            @if($shopGroup)
+                                <ul class="bigbyte-shop-variants">
+                                    @foreach($shopGroup->member_names as $memberName)
+                                        <li>{{ $memberName }}</li>
+                                    @endforeach
+                                </ul>
+                            @elseif((bool) $product->has_variants && $variants->count())
                                 <ul class="bigbyte-shop-variants">
                                     @foreach($variants as $variant)
                                         <li>
@@ -129,9 +148,22 @@
                             @endif
                         </div>
                         <div class="box-footer text-right">
-                            <a class="btn btn-primary btn-sm" href="{{ url('bigbyte-app/shop/' . $product->id . '/edit') }}">
-                                <i class="fa fa-edit"></i> Edit product
-                            </a>
+                            @if($shopGroup)
+                                <div class="btn-group">
+                                    <button type="button" class="btn btn-primary btn-sm dropdown-toggle" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                                        <i class="fa fa-edit"></i> Choose item to edit <span class="caret"></span>
+                                    </button>
+                                    <ul class="dropdown-menu dropdown-menu-right bigbyte-shop-edit-menu">
+                                        @foreach($shopGroup->member_ids as $memberIndex => $memberId)
+                                            <li><a href="{{ url('bigbyte-app/shop/' . $memberId . '/edit') }}">{{ $shopGroup->member_names[$memberIndex] or 'Shop item' }}</a></li>
+                                        @endforeach
+                                    </ul>
+                                </div>
+                            @else
+                                <a class="btn btn-primary btn-sm" href="{{ url('bigbyte-app/shop/' . $product->id . '/edit') }}">
+                                    <i class="fa fa-edit"></i> Edit product
+                                </a>
+                            @endif
                         </div>
                     </div>
                 </div>

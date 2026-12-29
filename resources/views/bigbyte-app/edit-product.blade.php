@@ -28,6 +28,15 @@
                 ? array_map('intval', (array) old('recommended_product_ids', []))
                 : $selectedRecommendationIds;
             $editVariants = old('variants', $variants->toArray());
+            $checkedShopGroupIds = old('shop_group_submitted')
+                ? array_map('intval', (array) old('shop_group_product_ids', []))
+                : $shopGroupProductIds;
+            $shopDisplayTitleValue = old('shop_display_title', $shopDisplayGroup->display_title ?? $product->name);
+            $shopDisplayDescriptionValue = old('shop_display_description', $shopDisplayGroup->display_description ?? $product->description);
+            $shopDisplayPriceValue = old('shop_display_price', $shopDisplayGroup->display_price ?? '');
+            $shopDisplayPhotoProductId = (int) old('shop_display_photo_product_id', $shopDisplayGroup->display_photo_product_id ?? $product->id);
+            $selectedPhotoRows = $shopPhotoImages->get($shopDisplayPhotoProductId, collect());
+            $selectedPhotoRow = $selectedPhotoRows->first();
         @endphp
 
         <div class="box box-primary">
@@ -145,6 +154,60 @@
                     </div>
 
                     <hr>
+                    <h4>Merged shop card</h4>
+                    @if($shopGroupsReady)
+                        <input type="hidden" name="shop_group_submitted" value="1">
+                        <input type="hidden" name="shop_group_product_ids[]" value="{{ $product->id }}">
+                        <p class="text-muted">Group products into one customer-facing card. Their prices, variants, stock, and order records stay separate.</p>
+                        @if(count($shopGroupCandidates))
+                            <div class="row">
+                                @foreach($shopGroupCandidates as $candidate)
+                                    <div class="col-md-4 col-sm-6">
+                                        <label style="display:block; margin:0 0 10px; padding:10px 12px; border:1px solid #d5dce4; border-radius:6px; font-weight:500;">
+                                            <input type="checkbox" name="shop_group_product_ids[]" value="{{ $candidate->id }}" {{ in_array((int) $candidate->id, $checkedShopGroupIds, true) ? 'checked' : '' }}>
+                                            {{ $candidate->name }}
+                                            <small class="text-muted">&#8369;{{ number_format((float) $candidate->price, 2) }}</small>
+                                        </label>
+                                    </div>
+                                @endforeach
+                            </div>
+                        @else
+                            <p class="text-muted">No other available products can be merged with this item.</p>
+                        @endif
+                        <div class="row">
+                            <div class="col-md-4 form-group">
+                                <label for="shop_display_title">Merged card title</label>
+                                <input id="shop_display_title" class="form-control" name="shop_display_title" maxlength="255" value="{{ $shopDisplayTitleValue }}">
+                            </div>
+                            <div class="col-md-4 form-group">
+                                <label for="shop_display_price">Displayed price (optional)</label>
+                                <input id="shop_display_price" class="form-control" type="number" min="0" step="0.01" name="shop_display_price" value="{{ $shopDisplayPriceValue }}">
+                                <p class="help-block">Display only. Checkout uses the selected product or variant price.</p>
+                            </div>
+                            <div class="col-md-4 form-group">
+                                <label for="shop_display_photo_product_id">Merged card photo</label>
+                                <select id="shop_display_photo_product_id" class="form-control" name="shop_display_photo_product_id">
+                                    @foreach($shopPhotoProducts as $photoProduct)
+                                        @php
+                                            $photoRows = $shopPhotoImages->get($photoProduct->id, collect());
+                                            $photoRow = $photoRows->first();
+                                        @endphp
+                                        <option value="{{ $photoProduct->id }}" data-photo="{{ $photoRow ? url('api/v1/product-images/' . $photoRow->id) : asset('images/no_image.jpg') }}" {{ $shopDisplayPhotoProductId === (int) $photoProduct->id ? 'selected' : '' }}>{{ $photoProduct->name }}</option>
+                                    @endforeach
+                                </select>
+                                <p class="help-block">Choose any product’s shop photo for this shared card.</p>
+                                <img id="shop-display-photo-preview" src="{{ $selectedPhotoRow ? url('api/v1/product-images/' . $selectedPhotoRow->id) : asset('images/no_image.jpg') }}" alt="Merged card photo preview" style="display:block; width:100%; max-height:150px; object-fit:contain; border:1px solid #d5dce4; border-radius:6px; padding:4px;">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="shop_display_description">Merged card description</label>
+                            <textarea id="shop_display_description" class="form-control" name="shop_display_description" maxlength="255" rows="3">{{ $shopDisplayDescriptionValue }}</textarea>
+                        </div>
+                    @else
+                        <div class="alert alert-warning">Merged shop cards are not configured. Run the Botkeeping database migrations first.</div>
+                    @endif
+
+                    <hr>
                     <h4>Recommended products</h4>
                     @if($recommendationsReady)
                         <input type="hidden" name="recommendations_submitted" value="1">
@@ -203,6 +266,14 @@
         }
         form.addEventListener('input', userChangedForm);
         form.addEventListener('change', userChangedForm);
+        var displayPhoto = document.getElementById('shop_display_photo_product_id');
+        var displayPhotoPreview = document.getElementById('shop-display-photo-preview');
+        if (displayPhoto && displayPhotoPreview) {
+            displayPhoto.addEventListener('change', function () {
+                var option = displayPhoto.options[displayPhoto.selectedIndex];
+                displayPhotoPreview.src = option.getAttribute('data-photo') || '{{ asset('images/no_image.jpg') }}';
+            });
+        }
 
         var imageInput = document.getElementById('product_image');
         var imagePreview = document.getElementById('product-image-preview');

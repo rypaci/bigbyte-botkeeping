@@ -403,6 +403,62 @@ class InventoryApiController extends Controller
         $productIds = array_map(function ($product) {
             return $product->id;
         }, $products);
+        $shopGroupsByProduct = [];
+        if (Schema::hasTable('shop_product_display_groups') &&
+            Schema::hasTable('shop_product_display_group_items') && !empty($productIds)) {
+            $groupItems = DB::table('shop_product_display_group_items as gi')
+                ->join('shop_product_display_groups as g', 'g.id', '=', 'gi.group_id')
+                ->whereIn('gi.product_id', $productIds)
+                ->orderBy('gi.sort_order')->orderBy('gi.product_id')
+                ->get([
+                    'gi.group_id', 'gi.product_id', 'g.display_title',
+                    'g.display_description', 'g.display_price',
+                    Schema::hasColumn('shop_product_display_groups', 'display_photo_product_id')
+                        ? 'g.display_photo_product_id'
+                        : DB::raw('NULL as display_photo_product_id'),
+                ]);
+            $membersByGroup = [];
+            foreach ($groupItems as $groupItem) {
+                $membersByGroup[(int) $groupItem->group_id][] = (int) $groupItem->product_id;
+            }
+            $displayPhotoProductIds = [];
+            foreach ($groupItems as $groupItem) {
+                if (!empty($groupItem->display_photo_product_id)) {
+                    $displayPhotoProductIds[] = (int) $groupItem->display_photo_product_id;
+                }
+            }
+            $displayPhotoUrls = [];
+            if (!empty($displayPhotoProductIds)) {
+                $displayPhotos = AllImages::where('keys', 'prod_img')
+                    ->whereIn('foreign_id', array_unique($displayPhotoProductIds))
+                    ->orderBy('id', 'DESC')->get();
+                foreach ($displayPhotos as $displayPhoto) {
+                    if (isset($displayPhotoUrls[(int) $displayPhoto->foreign_id]) ||
+                        !$displayPhoto->image_name) continue;
+                    $imagePath = public_path('uploads/images/' . $displayPhoto->image_name);
+                    if (!\Illuminate\Support\Facades\File::exists($imagePath)) continue;
+                    $displayPhotoUrls[(int) $displayPhoto->foreign_id] =
+                        url('api/v1/product-images/' . $displayPhoto->id) .
+                        '?v=' . filemtime($imagePath) . '-' . filesize($imagePath);
+                }
+            }
+            foreach ($groupItems as $groupItem) {
+                $shopGroupsByProduct[(int) $groupItem->product_id] = [
+                    'id' => (int) $groupItem->group_id,
+                    'member_ids' => isset($membersByGroup[(int) $groupItem->group_id])
+                        ? $membersByGroup[(int) $groupItem->group_id] : [],
+                    'display_title' => $groupItem->display_title,
+                    'display_description' => $groupItem->display_description,
+                    'display_price' => $groupItem->display_price !== null
+                        ? (float) $groupItem->display_price : null,
+                    'display_photo_product_id' => !empty($groupItem->display_photo_product_id)
+                        ? (int) $groupItem->display_photo_product_id : null,
+                    'display_photo_url' => !empty($groupItem->display_photo_product_id) &&
+                        isset($displayPhotoUrls[(int) $groupItem->display_photo_product_id])
+                        ? $displayPhotoUrls[(int) $groupItem->display_photo_product_id] : null,
+                ];
+            }
+        }
         $addedByProduct = [];
         $reservedByProduct = [];
         $posSoldByProduct = [];
@@ -548,6 +604,8 @@ class InventoryApiController extends Controller
                 'variants' => ((bool) ($product->has_variants ?? false) && isset($variantsByProduct[$product->id]))
                     ? $variantsByProduct[$product->id]
                     : [],
+                'shop_display_group' => isset($shopGroupsByProduct[$productId])
+                    ? $shopGroupsByProduct[$productId] : null,
             ];
 
             $totals['cost_price'] += $cost;
@@ -701,6 +759,14 @@ class InventoryApiController extends Controller
                 'message' => 'Product recommendations are not configured yet. Run the Botkeeping database migrations.',
             ], 409);
         }
+        if ($request->has('shop_group_product_ids') &&
+            (!Schema::hasTable('shop_product_display_groups') ||
+                !Schema::hasTable('shop_product_display_group_items') ||
+                !Schema::hasColumn('shop_product_display_groups', 'display_photo_product_id'))) {
+            return $this->json([
+                'message' => 'Merged shop cards are not configured yet. Run the Botkeeping database migrations.',
+            ], 409);
+        }
 
         $validator = Validator::make($request->all(), [
             'name' => 'required|max:255',
@@ -722,6 +788,12 @@ class InventoryApiController extends Controller
             'variants.*._delete' => 'sometimes|boolean',
             'recommended_product_ids' => 'array',
             'recommended_product_ids.*' => 'integer|exists:products,id',
+            'shop_group_product_ids' => 'sometimes|array',
+            'shop_group_product_ids.*' => 'integer|exists:products,id',
+            'shop_display_title' => 'sometimes|string|max:255',
+            'shop_display_description' => 'sometimes|string|max:255',
+            'shop_display_price' => 'sometimes',
+            'shop_display_photo_product_id' => 'sometimes|integer|exists:products,id',
         ]);
 
         if ($validator->fails()) {
@@ -729,6 +801,12 @@ class InventoryApiController extends Controller
                 'message' => 'Check the product details and try again.',
                 'errors' => $validator->errors(),
             ], 422);
+        }
+        $displayPriceInput = $request->input('shop_display_price');
+        if ($request->has('shop_display_price') && $displayPriceInput !== null &&
+            $displayPriceInput !== '' && (!is_numeric($displayPriceInput) ||
+                (float) $displayPriceInput < 0 || (float) $displayPriceInput > 99999999.99)) {
+            return $this->json(['message' => 'Enter a valid merged card display price.'], 422);
         }
 
         $activeRecommendationIds = null;
@@ -754,11 +832,51 @@ class InventoryApiController extends Controller
             }
         }
 
+        $shopGroupInput = null;
+        if ($request->has('shop_group_product_ids')) {
+            $shopGroupIds = array_values(array_unique(array_map(
+                'intval',
+                $request->input('shop_group_product_ids', [])
+            )));
+            if (!in_array((int) $id, $shopGroupIds, true)) {
+                return $this->json([
+                    'message' => 'A merged shop card must include the product being edited.',
+                ], 422);
+            }
+            $currentGroup = DB::table('shop_product_display_group_items')
+                ->where('product_id', (int) $id)->first();
+            $membershipQuery = DB::table('shop_product_display_group_items')
+                ->whereIn('product_id', $shopGroupIds);
+            if ($currentGroup) {
+                $membershipQuery->where('group_id', '!=', $currentGroup->group_id);
+            }
+            $conflictingMembership = $membershipQuery->exists();
+            if ($conflictingMembership) {
+                return $this->json([
+                    'message' => 'One selected product already belongs to another merged shop card. Edit that card first.',
+                ], 422);
+            }
+            if (count($shopGroupIds) > 1 && trim((string) $request->input('shop_display_title', '')) === '') {
+                return $this->json(['message' => 'Enter a title for the merged shop card.'], 422);
+            }
+            $displayPhotoProductId = $request->input('shop_display_photo_product_id', (int) $id);
+            $shopGroupInput = [
+                'product_ids' => $shopGroupIds,
+                'display_title' => trim((string) $request->input('shop_display_title', $product->name)),
+                'display_description' => trim((string) $request->input('shop_display_description', '')),
+                'display_price' => $request->input('shop_display_price') === ''
+                    ? null : $request->input('shop_display_price'),
+                'display_photo_product_id' => (int) $displayPhotoProductId,
+                'existing_group_id' => $currentGroup ? (int) $currentGroup->group_id : null,
+            ];
+        }
+
         DB::transaction(function () use (
             $product,
             $request,
             $id,
-            $activeRecommendationIds
+            $activeRecommendationIds,
+            $shopGroupInput
         ) {
             $product->name = trim($request->input('name'));
             if (array_key_exists('description', $request->all())) {
@@ -826,6 +944,42 @@ class InventoryApiController extends Controller
                         'created_at' => $now,
                         'updated_at' => $now,
                     ]);
+                }
+            }
+
+            if ($shopGroupInput !== null) {
+                $now = date('Y-m-d H:i:s');
+                $productIds = $shopGroupInput['product_ids'];
+                $groupId = $shopGroupInput['existing_group_id'];
+                if (count($productIds) < 2) {
+                    if ($groupId) {
+                        DB::table('shop_product_display_group_items')->where('group_id', $groupId)->delete();
+                        DB::table('shop_product_display_groups')->where('id', $groupId)->delete();
+                    }
+                } else {
+                    $groupValues = [
+                        'display_title' => $shopGroupInput['display_title'],
+                        'display_description' => $shopGroupInput['display_description'],
+                        'display_price' => $shopGroupInput['display_price'],
+                        'display_photo_product_id' => $shopGroupInput['display_photo_product_id'],
+                        'updated_at' => $now,
+                    ];
+                    if ($groupId) {
+                        DB::table('shop_product_display_groups')->where('id', $groupId)->update($groupValues);
+                    } else {
+                        $groupValues['created_at'] = $now;
+                        $groupId = DB::table('shop_product_display_groups')->insertGetId($groupValues);
+                    }
+                    DB::table('shop_product_display_group_items')->where('group_id', $groupId)->delete();
+                    foreach ($productIds as $position => $productId) {
+                        DB::table('shop_product_display_group_items')->insert([
+                            'group_id' => $groupId,
+                            'product_id' => $productId,
+                            'sort_order' => $position,
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                    }
                 }
             }
         });
@@ -1257,12 +1411,6 @@ class InventoryApiController extends Controller
                 // Keep this feed aligned with orderChatContext(), which allows
                 // supervisors to review pending, ongoing, and delivered orders.
                 $query->whereIn('status', $activeStatuses);
-                if (Schema::hasColumn('botkeeping_orders', 'order_source')) {
-                    $query->where(function ($source) {
-                        $source->whereNull('order_source')
-                            ->orWhere('order_source', '!=', 'walk_in');
-                    });
-                }
             } elseif ($auth['role'] === 'farm_operator') {
                 $query->where(function ($q) use ($auth) {
                     $q->where('customer_uid', $auth['uid'])
@@ -1274,13 +1422,35 @@ class InventoryApiController extends Controller
                                         ->orWhere('approved_by_uid', '');
                                 });
                         });
+                    if (Schema::hasTable('botkeeping_order_messages')) {
+                        $q->orWhereIn('firestore_order_id', DB::table('botkeeping_order_messages')
+                            ->where(function ($messages) use ($auth) {
+                                $messages->where('sender_uid', $auth['uid'])
+                                    ->orWhere('recipient_uid', $auth['uid']);
+                            })
+                            ->select('order_id'));
+                    }
                 });
             } else {
                 $query->where(function ($q) use ($auth) {
                     $q->where('customer_uid', $auth['uid']);
                     if ($auth['role'] === 'subscriber') {
                         $q->orWhere('approved_by_uid', $auth['uid']);
+                        if (Schema::hasTable('botkeeping_order_messages')) {
+                            $q->orWhereIn('firestore_order_id', DB::table('botkeeping_order_messages')
+                                ->where(function ($messages) use ($auth) {
+                                    $messages->where('sender_uid', $auth['uid'])
+                                        ->orWhere('recipient_uid', $auth['uid']);
+                                })
+                                ->select('order_id'));
+                        }
                     }
+                });
+            }
+            if (Schema::hasColumn('botkeeping_orders', 'order_source')) {
+                $query->where(function ($source) {
+                    $source->whereNull('order_source')
+                        ->orWhere('order_source', '!=', 'walk_in');
                 });
             }
         } elseif ($auth['role'] === 'customer' ||
@@ -1449,6 +1619,7 @@ class InventoryApiController extends Controller
                 'id' => (int) $row->id,
                 'sender_uid' => (string) $row->sender_uid,
                 'sender_name' => (string) $row->sender_name,
+                'sender_role' => isset($row->sender_role) ? (string) $row->sender_role : null,
                 'body' => (string) $row->body,
                 'created_at' => $row->created_at,
             ];
@@ -1479,13 +1650,15 @@ class InventoryApiController extends Controller
             'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
             'delivery_payment_received', 'out_for_delivery',
         ];
+        $supervisorCanSend = !empty($context['read_only_viewer']) &&
+            in_array($order->status, $activeStatuses, true);
         $isSelfApproved = !empty($order->approved_by_uid) &&
             (string) $order->approved_by_uid === (string) $order->customer_uid;
-        $canSend = empty($context['read_only_viewer']) &&
+        $canSend = $supervisorCanSend || (empty($context['read_only_viewer']) &&
             in_array($order->status, $activeStatuses, true) &&
             ($isOwner || $isApprover) &&
             ($order->status === 'submitted' || !empty($order->approved_by_uid)) &&
-            !$isSelfApproved;
+            !$isSelfApproved);
         return $this->json([
             'data' => $messages,
             'has_more' => $hasMore,
@@ -1496,7 +1669,7 @@ class InventoryApiController extends Controller
         ]);
     }
 
-    /** Store a plain-text message for the customer and assigned approver only. */
+    /** Store a plain-text message for an order participant or supervisor. */
     public function sendOrderMessage(Request $request, $orderId)
     {
         $context = $this->orderChatContext($request, $orderId);
@@ -1513,15 +1686,16 @@ class InventoryApiController extends Controller
 
         $auth = $context['auth'];
         $body = trim((string) $request->input('message'));
-        if (!empty($context['read_only_viewer'])) {
-            return $this->json(['message' => 'Supervisor conversation access is read-only.'], 403);
-        }
         if ($body === '') return $this->json(['message' => 'Enter a message before sending.'], 422);
+        $senderRole = !empty($context['supervisor_role'])
+            ? $context['supervisor_role']
+            : (isset($auth['role']) ? $auth['role'] : 'customer');
         $saved = null;
         try {
-            DB::transaction(function () use ($orderId, $auth, $body, &$saved) {
+            DB::transaction(function () use ($orderId, $auth, $body, $senderRole, &$saved) {
                 $order = DB::table('botkeeping_orders')->where('firestore_order_id', $orderId)->lockForUpdate()->first();
                 if (!$order) throw new \RuntimeException('Order not found.');
+                $isSupervisor = in_array($senderRole, ['admin', 'branch_manager'], true);
                 $isOwner = (string) $order->customer_uid === (string) $auth['uid'];
                 $isApprover = !empty($order->approved_by_uid) &&
                     (string) $order->approved_by_uid === (string) $auth['uid'];
@@ -1530,35 +1704,53 @@ class InventoryApiController extends Controller
                     'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
                     'delivery_payment_received', 'out_for_delivery',
                 ];
-                if (!in_array($order->status, $activeStatuses, true) ||
-                    (!$isOwner && !$isApprover) ||
-                    ($isApprover && !in_array($auth['role'], ['farm_operator', 'subscriber'], true) &&
-                        empty($auth['local_dev']))) {
-                    throw new \RuntimeException('Messaging is available to the customer and assigned approver while the order is active.');
+                if (!in_array($order->status, $activeStatuses, true)) {
+                    throw new \RuntimeException('Messaging is available while the order is pending or ongoing.');
                 }
-                if (!empty($order->approved_by_uid) &&
+                if (!$isSupervisor && (!$isOwner && !$isApprover ||
+                    ($isApprover && !in_array($auth['role'], ['farm_operator', 'subscriber'], true) &&
+                        empty($auth['local_dev'])))) {
+                    throw new \RuntimeException('Messaging is available to the customer and assigned approver.');
+                }
+                if (!$isSupervisor && !empty($order->approved_by_uid) &&
                     (string) $order->approved_by_uid === (string) $order->customer_uid) {
                     throw new \RuntimeException('The customer and approver must be different accounts to use this conversation.');
                 }
-                if ($order->status !== 'submitted' && empty($order->approved_by_uid)) {
+                if (!$isSupervisor && $order->status !== 'submitted' && empty($order->approved_by_uid)) {
                     throw new \RuntimeException('The assigned approver is not available for this order.');
                 }
-                $recipientUid = $isOwner ? ($order->approved_by_uid ?: null) : $order->customer_uid;
+                $recipientUid = $isSupervisor
+                    ? (!empty($order->approved_by_uid) ? $order->approved_by_uid : null)
+                    : ($isOwner ? ($order->approved_by_uid ?: null) : $order->customer_uid);
                 $name = trim((string) (isset($auth['name']) ? $auth['name'] : ''));
-                if ($name === '') $name = $isOwner ? $order->customer_name : (isset($order->approved_by_name) ? $order->approved_by_name : 'Farm operator');
+                if ($name === '') {
+                    $name = $isSupervisor
+                        ? ($senderRole === 'admin' ? 'Admin' : 'Branch manager')
+                        : ($isOwner ? $order->customer_name : (isset($order->approved_by_name) ? $order->approved_by_name : 'Farm operator'));
+                }
                 $now = date('Y-m-d H:i:s');
+                $storedName = substr($name, 0, 255);
+                $messageData = [
+                    'order_id' => $orderId,
+                    'sender_uid' => $auth['uid'],
+                    'recipient_uid' => $recipientUid,
+                    'sender_name' => $storedName,
+                    'body' => $body,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+                if (Schema::hasColumn('botkeeping_order_messages', 'sender_role')) {
+                    $messageData['sender_role'] = $senderRole;
+                } elseif ($isSupervisor) {
+                    $roleName = $senderRole === 'admin' ? 'Admin' : 'Branch manager';
+                    $storedName = substr($roleName . ': ' . $name, 0, 255);
+                    $messageData['sender_name'] = $storedName;
+                }
                 $saved = [
-                    'id' => DB::table('botkeeping_order_messages')->insertGetId([
-                        'order_id' => $orderId,
-                        'sender_uid' => $auth['uid'],
-                        'recipient_uid' => $recipientUid,
-                        'sender_name' => substr($name, 0, 255),
-                        'body' => $body,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ]),
+                    'id' => DB::table('botkeeping_order_messages')->insertGetId($messageData),
                     'sender_uid' => $auth['uid'],
                     'sender_name' => $name,
+                    'sender_role' => $senderRole,
                     'body' => $body,
                     'created_at' => $now,
                 ];
@@ -1638,6 +1830,17 @@ class InventoryApiController extends Controller
             (string) $order->approved_by_uid === (string) $auth['uid'] &&
             (in_array($role, ['farm_operator', 'subscriber'], true) ||
                 !empty($auth['local_dev']));
+        $isHistoricalStaffParticipant = false;
+        if (in_array($role, ['farm_operator', 'subscriber'], true) &&
+            Schema::hasTable('botkeeping_order_messages')) {
+            $isHistoricalStaffParticipant = DB::table('botkeeping_order_messages')
+                ->where('order_id', $orderId)
+                ->where(function ($messages) use ($auth) {
+                    $messages->where('sender_uid', $auth['uid'])
+                        ->orWhere('recipient_uid', $auth['uid']);
+                })
+                ->count() > 0;
+        }
         $adminVisibleStatuses = [
             'submitted', 'approved', 'item_photo_sent', 'payment_submitted',
             'payment_received', 'delivery_fee_requested', 'delivery_payment_submitted',
@@ -1648,7 +1851,7 @@ class InventoryApiController extends Controller
         $isBranchManagerViewer = ($role === 'branch_manager' || $localBranchManagerViewer) &&
             in_array($order->status, $adminVisibleStatuses, true);
         $isSupervisor = $isAdminViewer || $isBranchManagerViewer;
-        if (!$isOwner && !$isApprover && !$isSupervisor) {
+        if (!$isOwner && !$isApprover && !$isHistoricalStaffParticipant && !$isSupervisor) {
             return ['response' => $this->json(['message' => 'This order conversation is not available to your account.'], 403)];
         }
         return [
@@ -1656,6 +1859,7 @@ class InventoryApiController extends Controller
             'order' => $order,
             'admin_viewer' => $isAdminViewer,
             'read_only_viewer' => $isSupervisor,
+            'supervisor_role' => $isAdminViewer ? 'admin' : ($isBranchManagerViewer ? 'branch_manager' : null),
         ];
     }
 
@@ -2540,7 +2744,8 @@ class InventoryApiController extends Controller
             $order->status === 'approved' &&
             in_array($auth['role'], ['admin', 'farm_operator', 'subscriber'], true);
         $canUpload = !empty($auth['local_dev']) || ($kind === 'item'
-            ? (in_array($auth['role'], ['farm_operator', 'subscriber'], true) && $order->status === 'approved')
+            ? (in_array($auth['role'], ['farm_operator', 'subscriber'], true) &&
+                in_array($order->status, ['approved', 'item_photo_sent'], true))
             : ($kind === 'payment'
                 ? ($canRecordWalkInProof || ($isCustomer && (
                     $order->status === 'item_photo_sent' ||
