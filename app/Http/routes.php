@@ -188,6 +188,14 @@ Route::options('api/v1/courses/sso-redeem', function () {
 });
 Route::post('api/v1/courses/sso-redeem', 'Api\\InventoryApiController@redeemCourseSsoTicket')
     ->middleware('throttle:60,1');
+Route::options('api/v1/courses/app-sign-in', function () {
+    return response('', 204)
+        ->header('Access-Control-Allow-Origin', '*')
+        ->header('Access-Control-Allow-Headers', 'Accept, Authorization, Content-Type, Pragma')
+        ->header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+});
+Route::post('api/v1/courses/app-sign-in', 'Api\\CoursesAppSignInController@signIn')
+    ->middleware('throttle:20,1');
 Route::post('api/v1/orders', 'Api\\InventoryApiController@storeCustomerOrder')
     ->middleware('throttle:30,1');
 Route::options('api/v1/orders/{orderId}', function ($orderId) {
@@ -386,6 +394,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::post('bigbyte-app/stock-requests/{id}/reject', 'BigbyteAppController@rejectStockRequest')->where('id', '[0-9]+');
 
     Route::get('bigbyte-app/sales', 'BigbyteAppController@sales');
+    Route::get('bigbyte-app/courses', 'CoursesAccountsController@index');
 
     Route::resource('service-list', 'ServiceCRUDController');
 

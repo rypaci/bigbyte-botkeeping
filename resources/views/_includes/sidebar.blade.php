@@ -173,6 +173,11 @@
                     <li class="{{ add_active_class($route_uri, 'bigbyte-app/sales') }}">
                         <a href="{{ url('bigbyte-app/sales') }}"><span>Sales</span></a>
                     </li>
+                    @if(Auth::user() && Auth::user()->hasRole('admin'))
+                    <li class="{{ add_active_class($route_uri, 'bigbyte-app/courses') }}">
+                        <a href="{{ url('bigbyte-app/courses') }}"><span>Courses</span></a>
+                    </li>
+                    @endif
                 </ul>
             </li>
             @endif

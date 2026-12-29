@@ -119,11 +119,11 @@ class InventoryApiController extends Controller
     private function navigationCatalogs()
     {
         return [
-            'admin' => ['admin.overview', 'admin.users', 'admin.modules', 'admin.roles', 'admin.inventory', 'admin.shop', 'admin.orders', 'admin.courses', 'admin.botkeeping_accounts', 'admin.profile_settings'],
-            'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.courses', 'farm.profile_settings'],
-            'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.courses', 'branch.profile_settings'],
-            'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.profile_settings'],
-            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.farm_shop', 'subscriber.inventory', 'subscriber.courses', 'subscriber.profile_settings'],
+            'admin' => ['admin.overview', 'admin.users', 'admin.modules', 'admin.roles', 'admin.inventory', 'admin.shop', 'admin.orders', 'admin.botkeeping_accounts', 'admin.messages', 'admin.profile_settings'],
+            'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.messages', 'farm.profile_settings'],
+            'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.messages', 'branch.profile_settings'],
+            'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.messages', 'customer.profile_settings'],
+            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.farm_shop', 'subscriber.inventory', 'subscriber.messages', 'subscriber.profile_settings'],
         ];
     }
 
