@@ -502,6 +502,7 @@ Route::group(['middlewareGroups'=>['web', 'auth']], function() {
     Route::get('point-of-sale/inventory-daterange', 'POSController@inventoryDateRange');
     Route::get('point-of-sale/inventory', 'POSController@inventory');
     Route::get('point-of-sale/delete-pos/{id}', 'POSController@deletePos');
+    Route::post('point-of-sale/expiry-notice/{id}/sold', 'POSController@markExpiryNoticeSold')->where('id', '[0-9]+');
     Route::get('point-of-sale/reports', 'POSController@reports');
     Route::get('point-of-sale/find-product-autosuggest', 'POSController@findProductAutoSuggest'); // Ajax purpose only
     Route::get('point-of-sale/find-product', 'POSController@findProduct'); // Ajax purpose only

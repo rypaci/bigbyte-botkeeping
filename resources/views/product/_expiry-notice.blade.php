@@ -15,6 +15,7 @@
                     <th style="text-align: right;">Remaining Qty</th>
                     <th>Expiry</th>
                     <th>Status</th>
+                    <th style="text-align: center;">Action</th>
                 </tr>
                 @foreach ($expiry_notices as $notice)
                 <tr>
@@ -28,6 +29,13 @@
                         @else
                             <span class="label label-warning">Expires in {{ $notice['days_left'] }} day(s)</span>
                         @endif
+                    </td>
+                    <td align="center">
+                        <form method="POST" action="{{ url('point-of-sale/expiry-notice/'.$notice['id'].'/sold') }}" style="margin: 0;"
+                            onsubmit="return confirm('Mark this batch as sold? It will be taken off this list. Its stock quantity will not be changed.');">
+                            {{ csrf_field() }}
+                            <button type="submit" class="btn btn-success btn-xs" title="Mark as sold and take off this list"><i class="fa fa-check"></i> Sold</button>
+                        </form>
                     </td>
                 </tr>
                 @endforeach

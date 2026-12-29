@@ -936,6 +936,21 @@ class POSController extends Controller
         return back()->with('success','Record has been successfully deleted');
     }
 
+    // Marks a batch as sold, which takes it off the expiry warning list. Its stock and sales are not changed.
+    public function markExpiryNoticeSold($id){
+
+        if (!\App\ProductBatch::noticeDismissReady()) {
+            return back()->with('flash_message_error', 'Marking batches as sold is not configured. Run the latest migrations.');
+        }
+
+        $batch = \App\ProductBatch::findOrFail($id);
+        $batch->notice_dismissed_at = date('Y-m-d H:i:s');
+        $batch->notice_remarks = 'Sold';
+        $batch->save();
+
+        return back()->with('success', 'Batch ' . $batch->batch_code . ' was marked as sold.');
+    }
+
     function findCustomerOnly(Request $request)
     {
 
