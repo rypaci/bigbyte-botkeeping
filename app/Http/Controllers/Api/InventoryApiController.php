@@ -18,10 +18,10 @@ use Illuminate\Support\Facades\Validator;
 
 class InventoryApiController extends Controller
 {
-    /** Issue a short-lived, opaque course sign-in ticket to a verified customer. */
+    /** Issue a short-lived, opaque course sign-in ticket to a verified customer or subscriber. */
     public function createCourseSsoTicket(Request $request)
     {
-        $auth = $this->firebaseAdmin($request, ['customer']);
+        $auth = $this->firebaseAdmin($request, ['customer', 'subscriber']);
         if ($auth['status'] !== 200) {
             return response()->json(['message' => $auth['message']], $auth['status']);
         }
@@ -123,7 +123,7 @@ class InventoryApiController extends Controller
             'farm_operator' => ['farm.orders', 'farm.shop', 'farm.inventory', 'farm.modules', 'farm.messages', 'farm.profile_settings'],
             'branch_manager' => ['branch.home', 'branch.inventory', 'branch.orders', 'branch.messages', 'branch.profile_settings'],
             'customer' => ['customer.home', 'customer.shop', 'customer.orders', 'customer.courses', 'customer.messages', 'customer.profile_settings'],
-            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.farm_shop', 'subscriber.inventory', 'subscriber.messages', 'subscriber.profile_settings'],
+            'subscriber' => ['subscriber.dashboard', 'subscriber.modules', 'subscriber.monitoring', 'subscriber.shop', 'subscriber.orders', 'subscriber.farm_orders', 'subscriber.farm_shop', 'subscriber.inventory', 'subscriber.courses', 'subscriber.messages', 'subscriber.profile_settings'],
         ];
     }
 
@@ -176,6 +176,21 @@ class InventoryApiController extends Controller
         $pins = $request->input('pinned_items');
         $landing = $request->input('landing_page');
         $catalog = $this->navigationCatalogs()[$role];
+        // Normalize IDs retained by older app builds before role validation.
+        // Keep these aliases in sync with NavigationPreferencesService.
+        $legacyIds = [
+            'admin' => ['admin.dashboard' => 'admin.overview'],
+            'subscriber' => ['subscriber.orders' => 'subscriber.farm_orders'],
+        ];
+        $aliases = isset($legacyIds[$role]) ? $legacyIds[$role] : [];
+        if (is_array($pins)) {
+            $pins = array_map(function ($id) use ($aliases) {
+                return is_string($id) && isset($aliases[$id]) ? $aliases[$id] : $id;
+            }, $pins);
+        }
+        if (is_string($landing) && isset($aliases[$landing])) {
+            $landing = $aliases[$landing];
+        }
         $pinsAreStrings = is_array($pins) && count(array_filter($pins, 'is_string')) === count($pins);
         if (!$pinsAreStrings || count($pins) < 1 || count($pins) > 5 ||
             count($pins) !== count(array_unique($pins)) ||

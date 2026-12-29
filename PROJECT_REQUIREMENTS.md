@@ -55,17 +55,17 @@ The developer actively tests against this local setup (the reason for the local 
 
 ## Courses account handoff
 
-- Initial Courses integration is for customer accounts only. Flutter must open the course site in the external browser; do not embed it in a WebView.
-- Show the Courses tab and customer SSO launch only in the customer role's App navigation. Do not expose placeholder Courses tabs to admin, branch manager, farm operator, or subscriber roles.
-- Flutter sends the current Firebase ID token to Laravel over HTTPS. Laravel verifies the customer role and verified email, then issues a random, short-lived, one-use ticket. Store only the ticket hash and encrypt the Google provider ID token at rest; do not put Firebase tokens or identity details in the browser URL.
+- Courses is available in the customer and subscriber roles. Flutter must open the course site in the external browser; do not embed it in a WebView.
+- Show a working Courses tab and SSO launch for customer and subscriber roles. Do not expose Courses tabs to admin, branch manager, or farm operator roles.
+- Flutter sends the current Firebase ID token to Laravel over HTTPS. Laravel verifies the customer or subscriber role and verified email, then issues a random, short-lived, one-use ticket. Store only the ticket hash and encrypt the Google provider ID token at rest; do not put Firebase tokens or identity details in the browser URL.
 - The `/courses/app-login` route redeems that ticket server-to-server using a shared secret, verifies that the Google ID token is valid and has the same verified email, and signs in through the existing Better Auth Google ID-token flow. Link an existing verified course account by matching email only; never change course roles. New app users become `student` learners.
 - Creating/signing into a learner account does not enroll the user in paid courses.
 - Verified BigByte Courses email/password accounts can also sign in to the App. The App sends credentials only to the Laravel API over HTTPS. Laravel verifies them server-to-server with Courses using the shared secret, checks the Firebase account and App role, and returns a short-lived Firebase custom token. Never store or log the Courses password in the App, Firebase profile, or server logs.
 - Laravel signs Firebase custom tokens locally using a Firebase service-account key file. Keep the file outside the repository and web root, and make it available only to the Laravel server. The key is highly sensitive because it can sign tokens for any Firebase UID; never put it in Flutter or commit it.
 - A Courses account signing in to the App receives only the App `customer` role. Never copy Courses `instructor` or `admin` roles into App roles. Existing App staff accounts cannot be signed in through the Courses credential bridge.
 - Courses credential verification requires a verified Courses email and uses the existing Courses login rate limit. Password resets for these accounts remain managed by Courses.
-- The App-to-Courses handoff still requires a Google provider linked to the Firebase customer account so the App can supply a Google ID token; this reverse Courses-password sign-in does not change that requirement.
-- Keep SSO secrets server-only, require HTTPS outside loopback local development, and reject expired/replayed tickets or any app role other than `customer`.
+- The App-to-Courses handoff for customer and subscriber accounts still requires a Google provider linked to the Firebase account so the App can supply a Google ID token; this reverse Courses-password sign-in does not change that requirement.
+- Keep SSO secrets server-only, require HTTPS outside loopback local development, and reject expired/replayed tickets or any app role other than `customer` or `subscriber` for this App-to-Courses handoff.
 
 ## Orders and authorization
 
