@@ -38,6 +38,12 @@ class ProductBatch extends Model
         return \Schema::hasColumn('p_o_s_soldstocks', 'batch_id');
     }
 
+    public static function noticeDismissReady()
+    {
+        return \Schema::hasColumn('product_batches', 'notice_dismissed_at') &&
+            \Schema::hasColumn('product_batches', 'notice_remarks');
+    }
+
     /**
      * Batches of a product in FEFO order with their remaining quantity.
      * POS sale lines linked to a batch (batch_id) come off that batch. Unlinked sales
@@ -89,6 +95,7 @@ class ProductBatch extends Model
                 'mfg_date' => $batch->mfg_date,
                 'status' => self::statusFor($batch->expiry_date),
                 'received_date' => $batch->received_date,
+                'notice_dismissed' => !empty($batch->notice_dismissed_at),
             ];
         }
 
@@ -101,7 +108,8 @@ class ProductBatch extends Model
 
     /**
      * Batches of active products that still have stock and are expired or
-     * within the warning window, soonest expiry first.
+     * within the warning window, soonest expiry first. Batches a user
+     * marked as sold are left out.
      */
     public static function expiringNotices()
     {
@@ -118,7 +126,7 @@ class ProductBatch extends Model
         foreach ($products as $product) {
             $stock = self::stockFor($product->id);
             foreach ($stock['batches'] as $batch) {
-                if ($batch['qty'] > 0 && $batch['status'] !== 'Good') {
+                if ($batch['qty'] > 0 && $batch['status'] !== 'Good' && !$batch['notice_dismissed']) {
                     $batch['product_id'] = $product->id;
                     $batch['product_name'] = $product->name;
                     $batch['days_left'] = (int) floor((strtotime($batch['expiry_date']) - strtotime(date('Y-m-d'))) / 86400);
